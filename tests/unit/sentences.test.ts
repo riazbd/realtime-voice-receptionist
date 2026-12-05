@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SentenceChunker } from "../../src/server/agent/sentences";
+import { SentenceChunker, speechSegments, splitClauses } from "../../src/server/agent/sentences";
 
 function collect(chunks: string[], final = true): string[] {
   const chunker = new SentenceChunker();
@@ -73,5 +73,36 @@ describe("SentenceChunker", () => {
     expect(chunker.push("Okay.")).toEqual([]);
     expect(chunker.push(" Next sentence.")).toEqual(["Okay."]);
     expect(chunker.flush()).toEqual(["Next sentence."]);
+  });
+});
+
+describe("splitClauses", () => {
+  it("splits a long sentence at a semicolon so TTS can start on the first clause", () => {
+    expect(splitClauses("We have openings at 12:00 PM, 12:30 PM, or 1:00 PM on Friday; which time works for you?")).toEqual([
+      "We have openings at 12:00 PM, 12:30 PM, or 1:00 PM on Friday;",
+      "which time works for you?",
+    ]);
+  });
+
+  it("splits at an em dash the model wrote without spaces", () => {
+    expect(splitClauses("We open at 8:00 AM tomorrow and have 9:00 AM or 9:30 AM free—would either work for you?")).toEqual([
+      "We open at 8:00 AM tomorrow and have 9:00 AM or 9:30 AM free—",
+      "would either work for you?",
+    ]);
+  });
+
+  it("leaves short sentences and time colons alone", () => {
+    expect(splitClauses("Does 3:15 work?")).toEqual(["Does 3:15 work?"]);
+    expect(splitClauses("We open at 8:00 a.m. on weekdays and close at 5:00 p.m. on most days.")).toHaveLength(1);
+  });
+
+  it("never leaves a tiny fragment", () => {
+    expect(splitClauses("Our office is open Monday through Friday every week; yes.")).toEqual([
+      "Our office is open Monday through Friday every week; yes.",
+    ]);
+  });
+
+  it("segments complete canned text into sentences", () => {
+    expect(speechSegments("Hi there. How can I help?")).toEqual(["Hi there.", "How can I help?"]);
   });
 });

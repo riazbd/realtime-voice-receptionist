@@ -13,6 +13,8 @@ import type { SttProvider } from "./providers/stt/types.js";
 import { createLlmProvider } from "./providers/llm/index.js";
 import type { LlmProvider } from "./providers/llm/types.js";
 import { createTtsProvider, logTtsHealth } from "./providers/tts/index.js";
+import { PhraseCacheTts } from "./providers/tts/cache.js";
+import { cacheablePhrases } from "./agent/phrases.js";
 import type { TtsProvider } from "./providers/tts/types.js";
 import {
   buildStreamTwiml,
@@ -73,7 +75,11 @@ export async function startServer(
   const hub = new DashboardHub(logger);
   const stt = overrides.stt ?? createSttProvider(config, logger);
   const llm = overrides.llm ?? createLlmProvider(config, logger);
-  const tts = overrides.tts ?? createTtsProvider(config, logger);
+  // Greeting, fillers and silence prompts are synthesized once and replayed.
+  const phraseCache = overrides.tts
+    ? null
+    : new PhraseCacheTts(createTtsProvider(config, logger), cacheablePhrases(config.clinicName), logger);
+  const tts = overrides.tts ?? phraseCache!;
   const db: Database | null = overrides.tools ? null : await createDatabase(config.databaseUrl, logger);
   const twilioClient =
     config.twilioAccountSid && config.twilioAuthToken
@@ -459,6 +465,7 @@ export async function startServer(
   const actualPort = typeof address === "object" && address ? address.port : port;
   logger.info("server listening", { url: `http://${config.host}:${actualPort}`, stt: stt.name });
   void logTtsHealth(tts, logger);
+  void phraseCache?.prewarm();
 
   return {
     server: httpServer,

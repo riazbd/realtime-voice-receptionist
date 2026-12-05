@@ -117,7 +117,10 @@ export interface TurnTimings {
   sttMs: number | null;
   llmFirstTokenMs: number | null;
   ttsFirstAudioMs: number | null;
+  /** End of caller speech -> first reply audio (a filler counts). */
   totalMs: number | null;
+  /** End of caller speech -> first audio of the actual answer (fillers excluded). */
+  answerMs?: number | null;
 }
 
 export type DecodeResult =

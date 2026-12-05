@@ -21,6 +21,7 @@ describe("ConversationAgent deterministic confirmation", () => {
     const channel = new FakeChannel();
     let llmCalls = 0;
     let confirmed = false;
+    const synthesized: string[] = [];
 
     const agent = new ConversationAgent({
       callId: "call-1",
@@ -53,7 +54,8 @@ describe("ConversationAgent deterministic confirmation", () => {
       },
       tts: {
         name: "fake",
-        synthesize: async function* () {
+        synthesize: async function* (text: string) {
+          synthesized.push(text);
           yield { pcm: Buffer.alloc(2), sampleRate: 24000, channels: 1 as const };
         },
       },
@@ -93,6 +95,7 @@ describe("ConversationAgent deterministic confirmation", () => {
     });
 
     const callsAfterFirstTurn = llmCalls;
+    synthesized.length = 0;
     await agent.respond("Yes, that's correct.", {
       turnId: "turn-2",
       sttMs: 10,
@@ -107,5 +110,7 @@ describe("ConversationAgent deterministic confirmation", () => {
     const end = channel.messages.filter((m) => m.type === "assistant_end").at(-1);
     expect(end.text).toContain("You're all set");
     expect(end.text).toContain("text confirmation");
+    // The confirmation must be spoken, not just shown: on a phone call text is invisible.
+    expect(synthesized.join(" ")).toContain("You're all set");
   });
 });

@@ -9,7 +9,8 @@ import { linkTimeout } from "../providers/http.js";
 import { selectToolSchemas } from "../tools/schemas.js";
 import type { ToolCall, ToolExecutor, ToolResult } from "../tools/executor.js";
 import { AsyncQueue } from "./async-queue.js";
-import { SentenceChunker } from "./sentences.js";
+import { SentenceChunker, speechSegments, splitClauses } from "./sentences.js";
+import { FILLER_TOOLS, LOOKUP_FILLERS, pickFiller } from "./phrases.js";
 import type { ConversationHistory } from "./history.js";
 import type { Guardrails } from "../domain/guardrails.js";
 import { formatClinicTime } from "../domain/time.js";
@@ -69,7 +70,11 @@ interface TurnOptions {
 interface TtsStats {
   startedAt: number;
   firstAudioAt: number | null;
+  /** First audio of real content (not a "let me check" filler). */
+  firstAnswerAudioAt: number | null;
 }
+
+const FILLER_SET = new Set<string>(LOOKUP_FILLERS);
 
 interface SentenceInfo {
   text: string;
@@ -154,6 +159,8 @@ export class ConversationAgent {
   private pendingBooking: { token: string; args: Record<string, unknown> } | null = null;
   /** True once an appointment is confirmed on this call; blocks a second booking. */
   private bookingCompleted = false;
+  /** Rotates filler lines so the caller doesn't hear the same one twice in a row. */
+  private fillerCount = 0;
 
   constructor(private readonly deps: AgentDependencies) {}
 
@@ -219,7 +226,7 @@ export class ConversationAgent {
     const utteranceId = randomUUID();
     const queue = new AsyncQueue<string>();
     this.queue = queue;
-    const ttsStats: TtsStats = { startedAt: 0, firstAudioAt: null };
+    const ttsStats: TtsStats = { startedAt: 0, firstAudioAt: null, firstAnswerAudioAt: null };
 
     this.deps.history.appendUser(transcript);
     this.deps.guardrails.noteUser(transcript);
@@ -247,12 +254,43 @@ export class ConversationAgent {
     let lastSnapshot: ToolSnapshot | null = null;
     // One budget for the whole turn: only the final, post-tool answer is spoken.
     const budget = new ReplyBudget(MAX_SPOKEN_SENTENCES, MAX_SPOKEN_WORDS);
+    // Queue a sentence for TTS; long ones go as clauses so audio starts sooner.
+    const speak = (sentence: string): void => {
+      for (const segment of splitClauses(sentence)) queue.push(segment);
+    };
+    let claimDropped = false;
+    let fillerText = "";
+    /** Budget + booking-claim guard for one sentence of a final answer. */
+    const acceptFinal = (sentence: string): void => {
+      if (claimDropped) return;
+      if (!bookingConfirmed && BOOKING_CLAIM.test(sentence)) {
+        claimDropped = true;
+        const fallback =
+          safeToolReply(lastSnapshot, this.deps.config.clinicTz) ??
+          "Nothing is booked yet—let me confirm the details first. What day and time works for you?";
+        this.deps.logger.warn("dropped unconfirmed booking claim", { turnId: options.turnId, tool: lastSnapshot?.name });
+        this.deps.channel.send({ type: "assistant_delta", utteranceId, text: fallback });
+        for (const part of speechSegments(fallback)) queue.push(part);
+        spokenParts.push(fallback);
+        return;
+      }
+      const allowed = budget.add(sentence);
+      if (allowed) {
+        speak(allowed);
+        spokenParts.push(allowed);
+      }
+    };
 
     try {
       while (!autoConfirmed) {
         const chunker = new SentenceChunker();
         const toolCalls: ToolCall[] = [];
         const roundSentences: string[] = [];
+        // After a tool result no tools are offered, so this round can only be
+        // the final answer: stream each sentence to TTS as soon as it is
+        // complete instead of waiting for the whole reply. The first round may
+        // still turn into a tool call, so its prose is held back.
+        const streamToTts = toolRounds > 0;
 
         for await (const event of this.deps.llm.stream({
           messages,
@@ -269,7 +307,9 @@ export class ConversationAgent {
           if (event.type === "text") {
             if (firstTokenAt === null) firstTokenAt = performance.now();
             this.deps.channel.send({ type: "assistant_delta", utteranceId, text: event.text });
-            roundSentences.push(...chunker.push(event.text));
+            const sentences = chunker.push(event.text);
+            if (streamToTts) for (const sentence of sentences) acceptFinal(sentence);
+            else roundSentences.push(...sentences);
           } else if (event.type === "tool_call") {
             toolCalls.push({
               id: event.id,
@@ -280,34 +320,20 @@ export class ConversationAgent {
             });
           }
         }
-        roundSentences.push(...chunker.flush());
+        if (streamToTts) for (const sentence of chunker.flush()) acceptFinal(sentence);
+        else roundSentences.push(...chunker.flush());
 
         if (signal.aborted) break;
 
         if (toolCalls.length === 0) {
-          // Final answer: speak it, capped to one question / two sentences.
-          let finalSentences = roundSentences;
-          if (!bookingConfirmed) {
-            const claimed = finalSentences.some((sentence) => BOOKING_CLAIM.test(sentence));
-            if (claimed) {
-              // Drop the whole reply: keeping only the trailing question leaves
-              // a dangling "Does that work?" after a booking that never happened.
-              const fallback =
-                safeToolReply(lastSnapshot, this.deps.config.clinicTz) ??
-                "Nothing is booked yet—let me confirm the details first. What day and time works for you?";
-              this.deps.logger.warn("dropped unconfirmed booking claim", {
-                turnId: options.turnId,
-                tool: lastSnapshot?.name,
-              });
-              this.deps.channel.send({ type: "assistant_delta", utteranceId, text: fallback });
-              finalSentences = [fallback];
-            }
-          }
-          for (const sentence of finalSentences) {
-            const allowed = budget.add(sentence);
-            if (allowed) {
-              queue.push(allowed);
-              spokenParts.push(allowed);
+          // Final answer, capped to one question / two sentences. If any
+          // sentence claims a booking that never happened, the whole reply is
+          // replaced: keeping only the trailing question would leave a dangling
+          // "Does that work?" after a booking that does not exist.
+          if (!streamToTts) {
+            const claimed = !bookingConfirmed && roundSentences.some((sentence) => BOOKING_CLAIM.test(sentence));
+            for (const sentence of claimed ? roundSentences.filter((x) => BOOKING_CLAIM.test(x)).slice(0, 1) : roundSentences) {
+              acceptFinal(sentence);
             }
           }
           break;
@@ -320,6 +346,15 @@ export class ConversationAgent {
         if (toolRounds >= MAX_TOOL_ROUNDS - 1) {
           this.deps.logger.warn("tool round limit reached", { turnId: options.turnId });
           break;
+        }
+
+        // A lookup means a database call plus a second LLM round before the
+        // answer exists. Acknowledge right away (cached audio, ~0 ms TTS)
+        // instead of leaving the caller in silence.
+        if (!fillerText && toolCalls.some((call) => FILLER_TOOLS.has(call.name))) {
+          fillerText = pickFiller(this.fillerCount++);
+          this.deps.channel.send({ type: "assistant_delta", utteranceId, text: `${fillerText} ` });
+          queue.push(fillerText);
         }
 
         const assistantToolCalls: LlmToolCall[] = toolCalls.map((call) => ({
@@ -403,6 +438,7 @@ export class ConversationAgent {
 
     if (autoConfirmed) {
       this.deps.channel.send({ type: "assistant_delta", utteranceId, text: autoConfirmed });
+      for (const part of speechSegments(autoConfirmed)) queue.push(part);
       spokenParts.push(autoConfirmed);
     }
     spoken = spokenParts.join(" ").trim();
@@ -415,7 +451,7 @@ export class ConversationAgent {
           ? "I'm sorry, I'm getting a lot of calls right now. Could you give me a few seconds and try again?"
           : "Sorry, I'm having trouble on my end. Could you say that again?");
       this.deps.channel.send({ type: "assistant_delta", utteranceId, text: spoken });
-      queue.push(spoken);
+      for (const part of speechSegments(spoken)) queue.push(part);
     }
     queue.close();
     await playback;
@@ -424,7 +460,7 @@ export class ConversationAgent {
     if (this.interruptedUtteranceId === utteranceId) {
       this.interruptedUtteranceId = null;
     } else if (spoken.trim()) {
-      this.deps.history.appendAssistant(spoken.trim());
+      this.deps.history.appendAssistant(fillerText ? `${fillerText} ${spoken.trim()}` : spoken.trim());
     }
 
     const timings = {
@@ -438,13 +474,15 @@ export class ConversationAgent {
         ttsStats.firstAudioAt === null
           ? Math.round(performance.now() - options.turnStartedAt)
           : Math.round(ttsStats.firstAudioAt - options.turnStartedAt),
+      answerMs:
+        ttsStats.firstAnswerAudioAt === null ? null : Math.round(ttsStats.firstAnswerAudioAt - options.turnStartedAt),
     };
 
     this.deps.channel.send({
       type: "assistant_end",
       utteranceId,
       ...turnFields(options.turnId),
-      text: spoken.trim(),
+      text: fillerText ? `${fillerText} ${spoken.trim()}`.trim() : spoken.trim(),
       timings,
     });
 
@@ -530,7 +568,7 @@ export class ConversationAgent {
     const utteranceId = randomUUID();
     const queue = new AsyncQueue<string>();
     this.queue = queue;
-    const stats: TtsStats = { startedAt: 0, firstAudioAt: null };
+    const stats: TtsStats = { startedAt: 0, firstAudioAt: null, firstAnswerAudioAt: null };
 
     this.deps.channel.send({ type: "assistant_start", utteranceId, ...turnFields(options.turnId) });
     this.deps.channel.send({ type: "assistant_delta", utteranceId, text });
@@ -576,7 +614,6 @@ export class ConversationAgent {
     signal: AbortSignal,
     stats: TtsStats,
   ): Promise<void> {
-    stats.startedAt = performance.now();
     let sentenceId = 0;
     let reportedError = false;
     const sentenceInfos: SentenceInfo[] = [];
@@ -589,6 +626,9 @@ export class ConversationAgent {
       const text = raw.trim();
       if (!text) continue;
 
+      // Measure TTS from the moment it has text, not from turn start (which
+      // would silently include LLM time).
+      if (stats.startedAt === 0) stats.startedAt = performance.now();
       sentenceInfos.push({ text, sentenceId });
 
       const scoped = linkTimeout(signal, TTS_SENTENCE_TIMEOUT_MS);
@@ -613,6 +653,7 @@ export class ConversationAgent {
           bytes += chunk.pcm.byteLength;
           this.deps.channel.sendAudio(chunk.pcm);
           if (stats.firstAudioAt === null) stats.firstAudioAt = performance.now();
+          if (stats.firstAnswerAudioAt === null && !FILLER_SET.has(text)) stats.firstAnswerAudioAt = performance.now();
         }
 
         if (audioStarted) {

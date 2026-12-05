@@ -14,6 +14,7 @@ import { BrowserWsChannel } from "../providers/telephony/browser-ws.js";
 import { ConversationAgent } from "../agent/conversation-agent.js";
 import { ConversationHistory } from "../agent/history.js";
 import { buildSystemPrompt } from "../agent/prompt.js";
+import { inboundGreeting } from "../agent/phrases.js";
 import {
   decodeClientMessage,
   type ClientMessage,
@@ -192,9 +193,7 @@ export class PhoneSession {
     const wantStreaming =
       message.mode !== "utterance" && typeof this.deps.stt.openStream === "function";
 
-    const greeting =
-      `Hi, thanks for calling ${this.deps.config.clinicName}. ` +
-      "This is Riley, the virtual receptionist. How can I help you today?";
+    const greeting = inboundGreeting(this.deps.config.clinicName);
 
     this.deps.logger.info("call started", { callId, sttMode: wantStreaming ? "streaming" : "utterance" });
     this.send({

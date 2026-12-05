@@ -135,3 +135,36 @@ function lastBreak(text: string, max: number): number {
   }
   return -1;
 }
+
+/** Below this length a sentence is cheap to synthesize whole. */
+const CLAUSE_SPLIT_MIN_CHARS = 60;
+/** Never produce a fragment shorter than this; tiny fragments sound choppy. */
+const MIN_CLAUSE_CHARS = 20;
+
+/**
+ * Split one long sentence into clauses for TTS only ("...on Friday; which time
+ * works for you?"). Time to first audio grows with the length of the first
+ * chunk, so a long sentence starts playing sooner as two shorter ones. The
+ * reply budget still counts whole sentences; this runs after it.
+ */
+export function splitClauses(sentence: string): string[] {
+  const text = sentence.trim();
+  if (text.length < CLAUSE_SPLIT_MIN_CHARS) return text ? [text] : [];
+  const parts = text.split(/(?<=;)\s+|(?<=\S—)\s*/).filter(Boolean);
+  const out: string[] = [];
+  for (const part of parts) {
+    const last = out[out.length - 1];
+    if (last !== undefined && (last.length < MIN_CLAUSE_CHARS || part.length < MIN_CLAUSE_CHARS)) {
+      out[out.length - 1] = `${last} ${part}`;
+    } else {
+      out.push(part);
+    }
+  }
+  return out;
+}
+
+/** Sentences of a complete text (canned lines, fallbacks), clause-split for TTS. */
+export function speechSegments(text: string): string[] {
+  const chunker = new SentenceChunker();
+  return [...chunker.push(text), ...chunker.flush()].flatMap(splitClauses);
+}

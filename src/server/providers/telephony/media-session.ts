@@ -12,6 +12,7 @@ import { Guardrails } from "../../domain/guardrails.js";
 import { ConversationAgent } from "../../agent/conversation-agent.js";
 import { ConversationHistory } from "../../agent/history.js";
 import { buildSystemPrompt } from "../../agent/prompt.js";
+import { inboundGreeting, SILENCE_PROMPTS } from "../../agent/phrases.js";
 import type { DashboardHub } from "../../ws/dashboard.js";
 import type { PhoneChannel } from "./types.js";
 import type { ServerMessage, TurnTimings } from "../../../shared/protocol.js";
@@ -31,13 +32,9 @@ export interface SilenceStep {
 }
 
 export const SILENCE_STEPS: readonly SilenceStep[] = [
-  { afterMs: 9_000, say: "Are you still there?" },
-  { afterMs: 10_000, say: "I'm still here whenever you're ready." },
-  {
-    afterMs: 10_000,
-    say: "I haven't heard anything, so I'll let you go. Feel free to call back anytime. Goodbye!",
-    hangup: true,
-  },
+  { afterMs: 9_000, say: SILENCE_PROMPTS[0] },
+  { afterMs: 10_000, say: SILENCE_PROMPTS[1] },
+  { afterMs: 10_000, say: SILENCE_PROMPTS[2], hangup: true },
 ];
 
 /** Give an outbound callee this long to say hello (or AMD to decide) before greeting anyway. */
@@ -321,10 +318,7 @@ export class CarrierMediaSession implements PhoneChannel {
   }
 
   private greeting(): string {
-    return (
-      this.params.greeting ||
-      `Hi, thanks for calling ${this.deps.config.clinicName}. This is Riley, the virtual receptionist. How can I help you today?`
-    );
+    return this.params.greeting || inboundGreeting(this.deps.config.clinicName);
   }
 
   private onMedia(muLaw: Buffer): void {
