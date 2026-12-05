@@ -70,7 +70,8 @@ interface TurnOptions {
 interface TtsStats {
   startedAt: number;
   firstAudioAt: number | null;
-  /** First audio of real content (not a "let me check" filler). */
+  /** When the first real (non-filler) sentence reached TTS, and when its audio came back. */
+  answerStartedAt: number | null;
   firstAnswerAudioAt: number | null;
 }
 
@@ -226,7 +227,7 @@ export class ConversationAgent {
     const utteranceId = randomUUID();
     const queue = new AsyncQueue<string>();
     this.queue = queue;
-    const ttsStats: TtsStats = { startedAt: 0, firstAudioAt: null, firstAnswerAudioAt: null };
+    const ttsStats: TtsStats = { startedAt: 0, firstAudioAt: null, answerStartedAt: null, firstAnswerAudioAt: null };
 
     this.deps.history.appendUser(transcript);
     this.deps.guardrails.noteUser(transcript);
@@ -466,10 +467,13 @@ export class ConversationAgent {
     const timings = {
       sttMs: options.sttMs,
       llmFirstTokenMs: firstTokenAt === null ? null : Math.round(firstTokenAt - llmStartedAt),
+      // TTS cost of the answer itself; a cached filler would read ~0 ms.
       ttsFirstAudioMs:
-        ttsStats.firstAudioAt === null
-          ? null
-          : Math.round(ttsStats.firstAudioAt - ttsStats.startedAt),
+        ttsStats.firstAnswerAudioAt !== null && ttsStats.answerStartedAt !== null
+          ? Math.round(ttsStats.firstAnswerAudioAt - ttsStats.answerStartedAt)
+          : ttsStats.firstAudioAt === null
+            ? null
+            : Math.round(ttsStats.firstAudioAt - ttsStats.startedAt),
       totalMs:
         ttsStats.firstAudioAt === null
           ? Math.round(performance.now() - options.turnStartedAt)
@@ -568,7 +572,7 @@ export class ConversationAgent {
     const utteranceId = randomUUID();
     const queue = new AsyncQueue<string>();
     this.queue = queue;
-    const stats: TtsStats = { startedAt: 0, firstAudioAt: null, firstAnswerAudioAt: null };
+    const stats: TtsStats = { startedAt: 0, firstAudioAt: null, answerStartedAt: null, firstAnswerAudioAt: null };
 
     this.deps.channel.send({ type: "assistant_start", utteranceId, ...turnFields(options.turnId) });
     this.deps.channel.send({ type: "assistant_delta", utteranceId, text });
@@ -629,6 +633,7 @@ export class ConversationAgent {
       // Measure TTS from the moment it has text, not from turn start (which
       // would silently include LLM time).
       if (stats.startedAt === 0) stats.startedAt = performance.now();
+      if (stats.answerStartedAt === null && !FILLER_SET.has(text)) stats.answerStartedAt = performance.now();
       sentenceInfos.push({ text, sentenceId });
 
       const scoped = linkTimeout(signal, TTS_SENTENCE_TIMEOUT_MS);

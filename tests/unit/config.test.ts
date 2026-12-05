@@ -27,6 +27,21 @@ describe("loadConfig", () => {
     );
   });
 
+  it("supports OpenAI through the same streaming adapter", () => {
+    const config = loadConfig({ STT_PROVIDER: "mock", LLM_PROVIDER: "openai", OPENAI_API_KEY: "sk-test", OPENAI_MODEL: "gpt-test" });
+    expect(config.llmProvider).toBe("openai");
+    expect(config.openaiModel).toBe("gpt-test");
+    expect(config.openaiBaseUrl).toBe("https://api.openai.com/v1");
+    expect(() => loadConfig({ STT_PROVIDER: "mock", LLM_PROVIDER: "openai" })).toThrow(/OPENAI_API_KEY is required/);
+  });
+
+  it("defaults to warm transfers and reuses the Twilio transfer number for Telnyx", () => {
+    const config = loadConfig({ STT_PROVIDER: "mock", TWILIO_TRANSFER_NUMBER: "+15550109999" });
+    expect(config.transferMode).toBe("warm");
+    expect(config.telnyxTransferNumber).toBe("+15550109999");
+    expect(() => loadConfig({ STT_PROVIDER: "mock", TRANSFER_MODE: "lukewarm" })).toThrow(/TRANSFER_MODE/);
+  });
+
   it("strips accidental quotes from keys", () => {
     const config = loadConfig({
       STT_PROVIDER: "deepgram",

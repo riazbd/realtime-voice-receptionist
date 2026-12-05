@@ -18,7 +18,7 @@ const KOKORO_MODEL_URL =
   "https://huggingface.co/onnx-community/Kokoro-82M-ONNX/resolve/main/onnx/model.onnx";
 const KOKORO_VOICES = ["af_sky", "af_bella", "am_adam", "am_michael"];
 
-async function downloadFile(url: string, dest: string) {
+async function downloadFile(url, dest) {
   const res = await fetch(url);
   if (!res.ok || !res.body) {
     throw new Error(`HTTP ${res.status} downloading ${url}`);
@@ -26,7 +26,7 @@ async function downloadFile(url: string, dest: string) {
   await pipeline(Readable.fromWeb(res.body), createWriteStream(dest));
 }
 
-async function createVoicesNpz(kokoroDir: string) {
+async function createVoicesNpz(kokoroDir) {
   const { venvPython } = await import("./tts-python.mjs");
   const python = venvPython();
   const script = `

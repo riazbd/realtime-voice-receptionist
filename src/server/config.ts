@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 
 export type SttProviderName = "deepgram" | "groq" | "mock";
-export type LlmProviderName = "groq" | "gemini" | "scripted";
+export type LlmProviderName = "groq" | "gemini" | "openai" | "scripted";
 export type TtsProviderName = "deepgram" | "kokoro" | "piper" | "silent";
 export type LocalTtsBackend = "kokoro" | "piper";
 export type LogLevel = "debug" | "info" | "warn" | "error";
@@ -25,6 +25,9 @@ export interface AppConfig {
   llmModel: string;
   geminiApiKey: string;
   geminiModel: string;
+  openaiApiKey: string;
+  openaiBaseUrl: string;
+  openaiModel: string;
   mockSttText: string;
   localTtsBackend: LocalTtsBackend;
   kokoroVoice: string;
@@ -61,13 +64,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const deepgramApiKey = stripQuotes(env.DEEPGRAM_API_KEY);
   const groqApiKey = stripQuotes(env.GROQ_API_KEY);
   const geminiApiKey = stripQuotes(env.GEMINI_API_KEY);
+  const openaiApiKey = stripQuotes(env.OPENAI_API_KEY);
 
   const defaultStt: SttProviderName = deepgramApiKey ? "deepgram" : "groq";
   const defaultLlm: LlmProviderName = !groqApiKey && geminiApiKey ? "gemini" : "groq";
   const defaultTts: TtsProviderName = deepgramApiKey ? "deepgram" : "kokoro";
 
   const sttProvider = enumValue(env.STT_PROVIDER, ["deepgram", "groq", "mock"], "STT_PROVIDER", defaultStt);
-  const llmProvider = enumValue(env.LLM_PROVIDER, ["groq", "gemini", "scripted"], "LLM_PROVIDER", defaultLlm);
+  const llmProvider = enumValue(env.LLM_PROVIDER, ["groq", "gemini", "openai", "scripted"], "LLM_PROVIDER", defaultLlm);
   const ttsProvider = enumValue(env.TTS_PROVIDER, ["deepgram", "kokoro", "piper", "silent"], "TTS_PROVIDER", defaultTts);
   const localTtsBackend = enumValue(env.LOCAL_TTS_BACKEND, ["kokoro", "piper"], "LOCAL_TTS_BACKEND", "kokoro");
   const logLevel = enumValue(env.LOG_LEVEL, LOG_LEVELS, "LOG_LEVEL", "info");
@@ -91,6 +95,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       "DEEPGRAM_API_KEY is required when TTS_PROVIDER=deepgram. " +
         "Set DEEPGRAM_API_KEY or switch to TTS_PROVIDER=kokoro (local) / TTS_PROVIDER=silent.",
     );
+  }
+  if (llmProvider === "openai" && openaiApiKey.length === 0) {
+    throw new Error("OPENAI_API_KEY is required when LLM_PROVIDER=openai.");
   }
   if (llmProvider === "gemini" && geminiApiKey.length === 0) {
     throw new Error(
@@ -129,6 +136,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     llmModel: env.LLM_MODEL?.trim() || "openai/gpt-oss-120b",
     geminiApiKey,
     geminiModel: env.GEMINI_MODEL?.trim() || "gemini-2.5-flash",
+    openaiApiKey,
+    openaiBaseUrl: (env.OPENAI_BASE_URL?.trim() || "https://api.openai.com/v1").replace(/\/$/, ""),
+    openaiModel: env.OPENAI_MODEL?.trim() || "gpt-4.1-mini",
     mockSttText: env.MOCK_STT_TEXT?.trim() || "",
     localTtsBackend,
     kokoroVoice: env.KOKORO_VOICE?.trim() || "af_sky",
@@ -161,7 +171,7 @@ export function voiceModelPath(config: AppConfig): string {
 }
 
 export function kokoroModelPath(config: AppConfig): string {
-  return `${config.kokoroModelDir}/kokoro-v1.0.onnx`;
+  return `${config.kokoroModelDir}/model.onnx`;
 }
 
 export function ttsAssetsPresent(config: AppConfig): boolean {
