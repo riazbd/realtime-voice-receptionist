@@ -11,7 +11,8 @@
  *   stt        upload + transcription (audio mode) or 0 (text mode)
  *   llm_ttft   LLM request -> first spoken token (includes tool rounds on tool turns)
  *   tts_first  first sentence handed to TTS -> first audio chunk back
- *   total      end of caller speech received -> first reply audio sent to the caller
+ *   first      end of caller speech received -> first reply audio sent to the caller
+ *   answer     same, but to the first audio of the actual answer (a "let me check" filler excluded)
  * Not included: endpointing wait, carrier/network transit, client jitter buffer.
  */
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
@@ -83,7 +84,7 @@ function runCall(callIndex) {
           turns.push({ ...current, reply: m.text, ...m.timings });
           const t = m.timings;
           console.log(
-            `  call ${callIndex} turn ${turns.length}: total ${t.totalMs} ms | stt ${t.sttMs ?? 0} | llm ${t.llmFirstTokenMs} | tts ${t.ttsFirstAudioMs}` +
+            `  call ${callIndex} turn ${turns.length}: first audio ${t.totalMs} ms | answer ${t.answerMs} | stt ${t.sttMs ?? 0} | llm ${t.llmFirstTokenMs} | tts ${t.ttsFirstAudioMs}` +
               (current.tools.length ? ` | tools: ${current.tools.join(",")}` : ""),
           );
           current = null;
@@ -119,6 +120,7 @@ function summarize(turns) {
     llm_ttft: row("llmFirstTokenMs"),
     tts_first: row("ttsFirstAudioMs"),
     total: row("totalMs"),
+    answer: row("answerMs"),
   };
 }
 
@@ -140,7 +142,7 @@ const result = {
   all: summarize(all),
   noTool: summarize(plain),
   toolTurns: summarize(withTools),
-  turns: all.map(({ text, heard, reply, tools, sttMs, llmFirstTokenMs, ttsFirstAudioMs, totalMs }) => ({
+  turns: all.map(({ text, heard, reply, tools, sttMs, llmFirstTokenMs, ttsFirstAudioMs, totalMs, answerMs }) => ({
     text,
     heard,
     reply,
@@ -149,14 +151,15 @@ const result = {
     llmFirstTokenMs,
     ttsFirstAudioMs,
     totalMs,
+    answerMs,
   })),
 };
 
 const fmt = (r) => (r.p50 === null ? "—" : `${r.p50} / ${r.p95}`);
-console.log("\n| turns | n | STT p50/p95 | LLM first token p50/p95 | TTS first audio p50/p95 | Total p50/p95 |");
-console.log("|---|---|---|---|---|---|");
+console.log("\n| turns | n | STT p50/p95 | LLM first token p50/p95 | TTS first audio p50/p95 | First audio p50/p95 | Answer audio p50/p95 |");
+console.log("|---|---|---|---|---|---|---|");
 for (const [label, s] of [["all", result.all], ["no tool call", result.noTool], ["with tool call", result.toolTurns]]) {
-  console.log(`| ${label} | ${s.n} | ${fmt(s.stt)} | ${fmt(s.llm_ttft)} | ${fmt(s.tts_first)} | ${fmt(s.total)} |`);
+  console.log(`| ${label} | ${s.n} | ${fmt(s.stt)} | ${fmt(s.llm_ttft)} | ${fmt(s.tts_first)} | ${fmt(s.total)} | ${fmt(s.answer)} |`);
 }
 
 if (out) {

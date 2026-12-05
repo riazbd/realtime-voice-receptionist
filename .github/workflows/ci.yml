@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: reception
+          POSTGRES_PASSWORD: reception
+          POSTGRES_DB: reception
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U reception -d reception"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgres://reception:reception@localhost:5433/reception
+      # No provider keys in CI: tests use mock STT, scripted LLM and silent TTS.
+      STT_PROVIDER: mock
+      LLM_PROVIDER: scripted
+      TTS_PROVIDER: silent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run db:migrate
+      - run: npx tsc --noEmit
+      - run: npm test
+      - run: npm run build

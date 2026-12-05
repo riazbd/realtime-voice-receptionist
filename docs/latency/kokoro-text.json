@@ -1,0 +1,189 @@
+{
+  "measuredAt": "2026-12-05T19:56:06.048Z",
+  "mode": "text",
+  "providers": {
+    "stt": {
+      "name": "groq-whisper",
+      "model": "whisper-large-v3"
+    },
+    "llm": {
+      "name": "groq",
+      "model": "openai/gpt-oss-120b"
+    },
+    "tts": {
+      "name": "kokoro",
+      "model": "af_sky"
+    }
+  },
+  "all": {
+    "n": 8,
+    "stt": {
+      "p50": 0,
+      "p95": 0
+    },
+    "llm_ttft": {
+      "p50": 597,
+      "p95": 1325
+    },
+    "tts_first": {
+      "p50": 7060,
+      "p95": 11994
+    },
+    "total": {
+      "p50": 382,
+      "p95": 5553
+    },
+    "answer": {
+      "p50": 8087,
+      "p95": 12919
+    }
+  },
+  "noTool": {
+    "n": 2,
+    "stt": {
+      "p50": 0,
+      "p95": 0
+    },
+    "llm_ttft": {
+      "p50": 383,
+      "p95": 560
+    },
+    "tts_first": {
+      "p50": 2876,
+      "p95": 5121
+    },
+    "total": {
+      "p50": 3474,
+      "p95": 5553
+    },
+    "answer": {
+      "p50": 3474,
+      "p95": 5553
+    }
+  },
+  "toolTurns": {
+    "n": 6,
+    "stt": {
+      "p50": 0,
+      "p95": 0
+    },
+    "llm_ttft": {
+      "p50": 638,
+      "p95": 1325
+    },
+    "tts_first": {
+      "p50": 7388,
+      "p95": 11994
+    },
+    "total": {
+      "p50": 280,
+      "p95": 683
+    },
+    "answer": {
+      "p50": 8116,
+      "p95": 12919
+    }
+  },
+  "turns": [
+    {
+      "text": "Hi, what time do you open tomorrow?",
+      "heard": "Hi, what time do you open tomorrow?",
+      "reply": "One moment, let me check. We’re closed Sunday, but we have openings Monday at 9:00 AM, 9:30 AM, or 10:00 AM—does one of those work for you?",
+      "tools": [
+        "check_availability"
+      ],
+      "sttMs": 0,
+      "llmFirstTokenMs": 1325,
+      "ttsFirstAudioMs": 8359,
+      "totalMs": 683,
+      "answerMs": 9921
+    },
+    {
+      "text": "Do you have anything Friday afternoon for a cleaning?",
+      "heard": "Do you have anything Friday afternoon for a cleaning?",
+      "reply": "Sure, let me take a look. We have Friday at 12:00 PM, 12:30 PM, or 1:00 PM with Dr. Arjun Patel—does one of those work for you?",
+      "tools": [
+        "check_availability"
+      ],
+      "sttMs": 0,
+      "llmFirstTokenMs": 943,
+      "ttsFirstAudioMs": 7060,
+      "totalMs": 391,
+      "answerMs": 8087
+    },
+    {
+      "text": "What about Thursday morning instead?",
+      "heard": "What about Thursday morning instead?",
+      "reply": "Let me check that for you. We have Thursday at 9:00 AM, 9:30 AM, or 10:00 AM with Dr. Arjun Patel—does one of those work for you?",
+      "tools": [
+        "check_availability"
+      ],
+      "sttMs": 0,
+      "llmFirstTokenMs": 840,
+      "ttsFirstAudioMs": 11994,
+      "totalMs": 280,
+      "answerMs": 12919
+    },
+    {
+      "text": "Do you take new patients?",
+      "heard": "Do you take new patients?",
+      "reply": "Yes, we welcome new patients. Would you like to schedule your first appointment now?",
+      "tools": [],
+      "sttMs": 0,
+      "llmFirstTokenMs": 560,
+      "ttsFirstAudioMs": 2876,
+      "totalMs": 3474,
+      "answerMs": 3474
+    },
+    {
+      "text": "Hi, what time do you open tomorrow?",
+      "heard": "Hi, what time do you open tomorrow?",
+      "reply": "One moment, let me check. We’re closed on Sunday; would a 9:00 AM, 9:30 AM, or 10:00 AM slot on Monday, December 7 work for you?",
+      "tools": [
+        "check_availability"
+      ],
+      "sttMs": 0,
+      "llmFirstTokenMs": 585,
+      "ttsFirstAudioMs": 1731,
+      "totalMs": 382,
+      "answerMs": 2402
+    },
+    {
+      "text": "Do you have anything Friday afternoon for a cleaning?",
+      "heard": "Do you have anything Friday afternoon for a cleaning?",
+      "reply": "Sure, let me take a look. We have openings at 12:00 PM, 12:30 PM, and 1:00 PM on Friday, December 11. Which of these works for you?",
+      "tools": [
+        "check_availability"
+      ],
+      "sttMs": 0,
+      "llmFirstTokenMs": 638,
+      "ttsFirstAudioMs": 7388,
+      "totalMs": 274,
+      "answerMs": 8116
+    },
+    {
+      "text": "What about Thursday morning instead?",
+      "heard": "What about Thursday morning instead?",
+      "reply": "Let me check that for you. We have openings at 9:00 AM, 9:30 AM, and 10:00 AM on Thursday, December 10. Which time would you like to book?",
+      "tools": [
+        "check_availability"
+      ],
+      "sttMs": 0,
+      "llmFirstTokenMs": 597,
+      "ttsFirstAudioMs": 7761,
+      "totalMs": 275,
+      "answerMs": 8425
+    },
+    {
+      "text": "Do you take new patients?",
+      "heard": "Do you take new patients?",
+      "reply": "Yes, we welcome new patients for cleanings and exams. Would you like to schedule your first appointment now?",
+      "tools": [],
+      "sttMs": 0,
+      "llmFirstTokenMs": 383,
+      "ttsFirstAudioMs": 5121,
+      "totalMs": 5553,
+      "answerMs": 5553
+    }
+  ]
+}

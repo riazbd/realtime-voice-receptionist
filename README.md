@@ -1,173 +1,158 @@
-# Riverside Dental — Custom Real-Time Voice Engine ($0 Production-Grade Stack)
+# Riley: a real-time AI phone receptionist, built from scratch
 
-A custom-built, low-latency AI phone receptionist built from scratch in **Node.js + TypeScript + Express + WebSockets + PostgreSQL**, supporting both **live browser calling** (with streaming PCM + Silero VAD barge-in) and **real PSTN phone calls via Twilio Programmable Voice & Media Streams**.
+Riley answers the phone for a dental clinic (the fictional "Riverside Dental"). It understands the caller, checks real availability in PostgreSQL, books and reschedules, takes messages, sends texts, transfers to staff, and calls patients back. It leaves a voicemail when a machine answers.
 
----
+There is no voice platform underneath. The pipeline, turn-taking, telephony bridge and tool layer are all written here in **Node.js + TypeScript**: speech-to-text → LLM with tool calling → text-to-speech, streamed over **Twilio** or **Telnyx** media streams, with a browser simulator for testing without a phone.
+
+- **178 automated tests** (unit + integration against real PostgreSQL and real WebSockets): `npm test`
+- **Measured latency**, not estimates: [docs/latency](docs/latency/README.md)
+
+## What it does
+
+| Capability | How | Where |
+|---|---|---|
+| Streaming voice pipeline | STT → LLM (streamed, tool calling) → sentence chunker → TTS. Audio is played while later sentences are still being synthesized. | [conversation-agent.ts](src/server/agent/conversation-agent.ts) |
+| Barge-in | Caller speech cancels the LLM and TTS (`AbortController`), flushes carrier audio (`clear`), and history keeps **only what the caller actually heard**, worked out from playback marks | [media-session.ts](src/server/providers/telephony/media-session.ts) |
+| Turn-taking and silence | Deepgram endpointing (`endpointing=300`), Silero VAD in the browser, an energy-VAD fallback. Silent callers are re-prompted twice, then politely hung up on. | same |
+| Twilio | Inbound and outbound calls, bidirectional Media Streams (μ-law 8 kHz ↔ PCM, written by hand), webhook signature checks, SMS | [twilio.ts](src/server/providers/telephony/twilio.ts) |
+| Telnyx | Call Control answer with bidirectional PCMU streaming, Ed25519 webhook signatures, transfer, SMS. Same call logic as Twilio. | [telnyx.ts](src/server/providers/telephony/telnyx.ts) |
+| Warm and cold transfer | Warm: caller on hold, staff hear a briefing and press 1. If nobody accepts, the caller returns to the AI to leave a message. | [warm-transfer.ts](src/server/providers/telephony/warm-transfer.ts) |
+| Voicemail detection | Async AMD on outbound calls. Greets a human immediately, stays quiet through a voicemail greeting, leaves a message after the beep, texts a follow-up. | [amd.ts](src/server/providers/telephony/amd.ts) |
+| Tool calling | `check_availability`, `book_appointment`, `reschedule`, `lookup_customer`, `take_message`, `transfer_to_human`, `send_sms`. 5 s timeouts, two-step confirmation tokens, idempotency keys. | [tools/](src/server/tools/) |
+| Guardrails | Dates resolved in code, never by the model. The server owns the booked slot. Replies capped at 2 sentences / 1 question. Booking claims the model invents are dropped. | [domain/](src/server/domain/) |
+| Provider choice | STT: Deepgram Nova-3 streaming, Groq Whisper. LLM: OpenAI, Groq gpt-oss-120b, Gemini 2.5 Flash, through one streaming tool-calling adapter. TTS: Deepgram Aura-2, Piper, Kokoro, with automatic failover to the local engine. | [providers/](src/server/providers/) |
+| Monitoring | Per-turn STT / LLM / TTS / total latency stored in `turn_metrics`, a live dashboard with P50/P95, a tool log, barge-in diffs, and structured JSON logs with masked phone numbers | [dashboard](src/client/dashboard.ts) |
 
 ## Architecture
 
 ```
-┌──────────── Browser Command Center (/) ──────────────┐   ┌────────── PSTN / Twilio ──────────┐
-│ Mic ─► 16 kHz s16le PCM stream (or MicVAD WAV) ──────┼─┐ │ Caller ─► Twilio Programmable Voice │
-│ Web Audio Player ◄─ 24 kHz s16le PCM ◄───────────────┼─┤ │  POST /twilio/voice (TwiML)       │
-│ Live Postgres Calendar + Turn Latency Waterfall      │ │ │  WS /ws/twilio (μ-law 8 kHz)      │
-└──────────────────────────────────────────────────────┘ │ └─────────────────┬─────────────────┘
-                                                         ▼                   ▼
-┌────────────────────────────── Node.js + TypeScript + Express + ws ──────────────────────┐
-│                                                                                         │
-│  Audio Codec & Resampler (ITU-T G.711 μ-law 8 kHz ↔ s16le 16/24 kHz)                    │
-│         │                                                                               │
-│         ▼                                                                               │
-│  STT: Deepgram Nova-3 WebSocket (streaming) | Groq Whisper | Mock                       │
-│         │  (speech_started → barge-in; interim captions; speech_final → turn)           │
-│         ▼                                                                               │
-│  ConversationAgent                                                                      │
-│   ├─ LLM: Groq (`openai/gpt-oss-120b`) | Gemini 2.5 Flash | Scripted                  │
-│   ├─ SentenceChunker → TTS: Kokoro-82M ONNX (local sidecar, `kokoro-onnx`) | Deepgram Aura-2 fallback   │
-│   ├─ Barge-In: AbortController + heard-only history truncation + Twilio `clear`         │
-│   └─ ToolRegistry: 5s timeout, confirmation tokens, idempotency, Twilio SMS / transfer  │
-│                                                                                         │
-│  PostgreSQL 17 (appointments, patients, calls, turn_metrics, messages_inbox, sms_outbox)│
-└─────────────────────────────────────────────────────────────────────────────────────────┘
+ Caller (PSTN)                         Browser simulator
+     │                                        │
+ Twilio Media Streams ── /ws/twilio ┐         │ 16 kHz PCM + JSON
+ Telnyx Media Streaming ─ /ws/telnyx┤         │ /ws/phone
+                                    ▼         ▼
+                     CarrierMediaSession   PhoneSession
+                     (one call flow; a small "wire" adapter per carrier:
+                      parse events, build media / clear / mark frames)
+                                    │
+             μ-law 8 kHz ⇄ PCM (hand-written G.711 + resampler)
+                                    │
+        STT ── Deepgram streaming (speech_started → barge-in, speech_final → turn)
+                                    │
+        ConversationAgent
+          ├─ LLM stream with tool calls (OpenAI / Groq / Gemini)
+          ├─ ReplyBudget + booking-claim guard
+          ├─ SentenceChunker → clause split → TTS (phrase cache → provider → fallback)
+          └─ ToolRegistry ── PostgreSQL (appointments, patients, calls, turn_metrics, sms_outbox)
+                                    │
+        DashboardHub ── /ws/dashboard (live latency waterfall, tool log, barge-in diffs)
 ```
 
----
+`CarrierMediaSession` does not know which carrier it is talking to. Adding Telnyx needed no changes to the call flow: only a wire adapter (envelope parsing, about 40 lines), a REST client and signature verification.
 
-## Stack (100% Free Tier / No Credit Card Required)
+## Latency
 
-| Layer | Technology | Cost / Tier |
+Measured on a 2014 quad-core i5 with free-tier providers (Groq Whisper batch STT, Groq gpt-oss-120b, local Piper TTS). Full method and raw data: [docs/latency](docs/latency/README.md).
+
+| Real STT, n = 8 turns | P50 | P95 |
 |---|---|---|
-| **Server & API** | Node.js 24, TypeScript, Express, Zod, `ws` | Open source ($0) |
-| **Streaming STT** | **Deepgram Nova-3 WebSocket** (`Groq Whisper` fallback) | $200 free credit, no card |
-| **Streaming TTS** | **Kokoro-82M ONNX** (local sidecar via `kokoro-onnx`) | Local $0 — runs on-device, no API key |
-| **LLM** | **Groq `openai/gpt-oss-120b`** | Free tier, no card |
-| **Telephony** | **Twilio Programmable Voice + Media Streams** (μ-law 8 kHz, outbound, `<Dial>` transfer, SMS) | 30-day free trial, no card |
-| **Database** | **PostgreSQL 17** (Docker) with unique slot constraints & idempotency keys | Open source ($0) |
+| End of speech → **first audio** | **980 ms** | 1464 ms |
+| End of speech → **first audio of the actual answer** | 1387 ms | 1998 ms |
 
----
+Where the milliseconds went (P50):
 
-## Where Every Millisecond Goes (Latency Budget)
+| Stage | No-tool turn | Tool turn |
+|---|---|---|
+| STT (batch upload + transcription) | 303 ms | 305 ms |
+| LLM to first spoken token | 325 ms | 948 ms (round 1 + DB + round 2) |
+| TTS to first audio | 216 ms | 399 ms |
+| Caller hears something | 1335 ms | 829 ms ("One moment, let me check.") |
 
-1. **Audio framing:** 20–40 ms (Twilio 20 ms RTP frames / browser PCM chunks).
-2. **Endpointing + Streaming STT (Deepgram Nova-3):** ~200–350 ms after end-of-speech because audio streams continuously during speech (unlike batch WAV uploads).
-3. **LLM First Token (`openai/gpt-oss-120b` / `gemini-2.5-flash`):** ~700–1,100 ms on Groq's free tier (streaming; reasoning effort `low`).
-4. **Sentence Chunker + Streaming TTS TTFB (Deepgram Aura-2):** ~150–250 ms; sentence *N+1* synthesizes while sentence *N* plays.
-5. **Barge-In Cancellation:** <50 ms server abort (`AbortController` + Twilio `clear` frame) and heard-only history truncation.
+Not measured, and added on a real call:
+- endpointing: configured at 300 ms for Deepgram and 650 ms for the browser VAD
+- carrier transit
+- the handset's jitter buffer
 
----
+Measuring found real problems, which are now fixed:
+- The answer was not pipelined into TTS after tool calls.
+- Long sentences went to TTS whole.
+- The TTS metric silently included LLM time.
+- A booking confirmation was never spoken.
 
-## How TTS Selection & Automatic Fallback Work
+The first run was 14.4 s P50. The write-up has the details.
 
-- **Startup selection:** If `DEEPGRAM_API_KEY` is set (and `TTS_PROVIDER` is unset), the server selects `deepgram` (Aura-2). If `DEEPGRAM_API_KEY` is blank, it selects `kokoro` (local sidecar).
-- **Automatic runtime failover (`FallbackTts`):** When `TTS_PROVIDER=deepgram` is active, it automatically wraps Deepgram Aura-2 with your local TTS sidecar (`PIPER_URL`, `http://127.0.0.1:5001`). If Deepgram errors before audio starts (network drop, rate limit, or exhausted credits), the server immediately fails over to the local sidecar for that sentence without dropping the call.
-- **Local sidecar (`tts/kokoro_server.py`):** `npm run dev` launches the Kokoro sidecar when `TTS_PROVIDER=kokoro` (or when no Deepgram key is set). `npm run setup:tts` installs `kokoro-onnx` and downloads `model.onnx` + voices into `.voices/kokoro`. Piper remains available via `TTS_PROVIDER=piper` and `tts/server.py`. If `.venv` is not installed yet while Deepgram is active, `scripts/start-tts.mjs` idles cleanly instead of crashing `npm run dev`.
+## How a call works
 
----
+**Inbound.** Twilio or Telnyx opens a media stream. Riley greets from cached audio and streams the caller's audio to STT. Each final transcript starts a turn. The agent may call tools and streams the answer back as 20 ms μ-law frames. A `mark` after each sentence tells the server what has actually been played.
 
-## Quick Start
+**Barge-in.** When STT reports `speech_started` while Riley is talking, the server sends `clear` to the carrier, aborts the LLM and TTS, and trims the assistant's history to the words already played. The model then never believes it said something the caller didn't hear.
 
-### 1. Install dependencies & database
+**Outbound reminder with voicemail detection.** The call is placed with `AsyncAmd=true`, so the caller is not kept waiting on the verdict.
+- A short "Hello?" from a person is greeted immediately.
+- A long monologue (a voicemail greeting) gets silence until Twilio's `machine_end_*` verdict arrives after the beep. Riley then leaves a message with the clinic's number, hangs up, and texts the details.
+
+**Warm transfer (Twilio).**
+1. The caller's leg moves into a private conference with hold music.
+2. Staff are dialed and hear a short briefing built in code: the caller's number, the reason, and their last words.
+3. Staff press 1 to join the caller.
+4. No answer, busy, declined or no key press: the caller is reconnected to Riley, who apologizes and takes a message.
+
+The briefing stays in server memory. Callback URLs carry only a random room id, so no patient details reach the carrier's request logs.
+
+## Hard problems worth reading about
+
+- **Dates are never done by the model.** The model once mapped "Wednesday" to a Sunday and kept repeating "we're closed". `check_availability` now takes the caller's own words ("next Friday", "December 9") and [dates.ts](src/server/domain/dates.ts) resolves them in the clinic's timezone. A closed day returns the next open day's real slots in the same tool call.
+- **The server owns the booked slot.** The model's `startsAt` is trusted only if it matches a slot the server offered. It once sent a 2024 date on a 2026 call.
+- **Confirmation does not depend on the LLM.** After a read-back, a clear "yes" completes the booking in code, which also covers a rate-limited LLM. `book_appointment` is then withheld so a second "yes" cannot double-book. A partial unique index enforces the same thing in the database.
+- **"Heard" vs "sent".** Audio goes to the carrier faster than real time, so "sent" is not "heard". Carrier `mark` echoes drive barge-in truncation, the silence timer, and waiting for "connecting you now" to finish before a transfer.
+
+## Run it
+
+Requirements: Node 20.19+ (developed on 24), Docker (for PostgreSQL), Python 3.10+ (for the local TTS sidecar).
 
 ```bash
 npm install
-npm run db:up
-npm run db:migrate
+npm run db:up && npm run db:migrate
+cp .env.example .env           # add a free GROQ_API_KEY (no card); DEEPGRAM_API_KEY is optional
+npm run setup:tts              # one-time: Python venv + local voices
+npm run dev                    # server :8787, simulator :5173, TTS sidecar :5001
 ```
 
-### 2. Configure `.env`
+- Open <http://localhost:5173> for the simulator: a dialer, live transcript, clinic board, and a latency waterfall. It has no-microphone demo scenarios.
+- <http://localhost:5173/dashboard.html> has the full event log.
+- On a laptop CPU, set `TTS_PROVIDER=piper`. Kokoro sounds better but cannot keep up in real time without a GPU (see the [measurements](docs/latency/README.md)).
+
+### Real phone calls (Twilio)
+
+1. Get a trial number (verify your own phone as a caller ID), and set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER` and `TWILIO_TRANSFER_NUMBER` in `.env`.
+2. Expose the server: `npx cloudflared tunnel --url http://127.0.0.1:8787`, then set `PUBLIC_BASE_URL` to the https URL and restart.
+3. Set the number's voice webhook to `POST {PUBLIC_BASE_URL}/twilio/voice`. Outbound reminders start from the simulator's **Dial Reminder** button.
+
+### Real phone calls (Telnyx)
+
+Create a Call Control application with webhook `{PUBLIC_BASE_URL}/telnyx/webhook`, assign a number, and set `TELNYX_API_KEY`, `TELNYX_PHONE_NUMBER` and `TELNYX_PUBLIC_KEY` (enables signature checks).
+
+### Tests and benchmarks
 
 ```bash
-cp .env.example .env
+npm test                                   # 178 tests; integration tests need the Docker DB
+npm run build                              # typecheck + production bundle
+npm run bench -- --audio                   # P50/P95 per stage against a running server
 ```
 
-Set your free (no-card) keys in `.env`:
-- `DEEPGRAM_API_KEY` — <https://console.deepgram.com/> ($200 free credit, no card; powers Nova-3 streaming STT + Aura-2 TTS)
-- `GROQ_API_KEY` — <https://console.groq.com/keys> (free tier, no card; powers `openai/gpt-oss-120b`)
-  - *Alternative LLM:* `LLM_PROVIDER=gemini` with `GEMINI_API_KEY` from <https://aistudio.google.com/apikey>
-- *(Recommended for offline TTS & automatic Deepgram failover)* Run once to install **Kokoro-82M (`kokoro-onnx`)** and download its weights into `.voices/kokoro`:
-  ```bash
-  npm run setup:tts
-  ```
+On Windows, run tests from a path with an uppercase drive letter (`C:\...`). Vitest loads twice under `c:\...` and every suite fails with `Cannot read properties of undefined (reading 'config')`.
 
-### 3. Run the Clinic Command Center
+## Privacy and safety
 
-```bash
-npm run dev
-```
+- Raw audio is never stored. Logs mask phone numbers and never contain secrets.
+- Twilio webhooks are checked with HMAC-SHA1 and Telnyx webhooks with Ed25519, including a replay window.
+- Only fixed phrases are cached as audio. Generated replies, which may contain patient details, never are.
+- Double-booking is prevented by a database constraint, not by prompt wording.
 
-Open **<http://localhost:5173>** for the 3-panel **Clinic Command Center**:
-- **Left:** Voice dialer, live streaming interim captions, **No-Mic Demo Scenarios** (works even without a microphone), and **Outbound Reminder Call**.
-- **Center:** Live conversation transcript + real-time **PostgreSQL Clinic Board** (`Appointments`, `SMS & Inbox`, `Calls`).
-- **Right:** Per-turn **STT → LLM → TTS Latency Waterfall**, P50/P95 KPIs, **Barge-In Truncation** diff, and **Tool Execution Log**.
+## Limitations and next steps
 
-Open **<http://localhost:5173/dashboard.html>** for the full tabular event log.
-
-For a production build:
-
-```bash
-npm run build
-npm start
-```
-
----
-
-## Live Phone Calls via Twilio (30-Day Free Trial, No Card)
-
-1. Sign up at <https://www.twilio.com/try-twilio> (no credit card required) and claim your **1 trial phone number**.
-2. In Twilio Console → **Phone Numbers → Verified Caller IDs**, verify your own personal phone number (trial accounts can only place outbound calls or `<Dial>` transfers to verified numbers).
-3. Add these variables to `.env`:
-   ```dotenv
-   TWILIO_ACCOUNT_SID=AC...
-   TWILIO_AUTH_TOKEN=...
-   TWILIO_PHONE_NUMBER=+1...
-   TWILIO_TRANSFER_NUMBER=+1...   # verified human number for transfer_to_human
-   TWILIO_VALIDATE_SIGNATURE=true
-   ```
-4. Expose your local backend over HTTPS/WSS using a free Cloudflare Quick Tunnel (no account required):
-   ```bash
-   npx cloudflared tunnel --url http://127.0.0.1:8787
-   ```
-5. Copy the generated `https://....trycloudflare.com` URL into `.env`:
-   ```dotenv
-   PUBLIC_BASE_URL=https://your-subdomain.trycloudflare.com
-   ```
-   Restart `npm run dev` so the server picks up `PUBLIC_BASE_URL`.
-6. In Twilio Console → **Phone Numbers → Manage → Active Numbers → your number → Voice Configuration**:
-   - **A call comes in:** Webhook → `https://your-subdomain.trycloudflare.com/twilio/voice` (`HTTP POST`)
-   - **Call status changes (optional):** `https://your-subdomain.trycloudflare.com/twilio/status` (`HTTP POST`)
-7. Call your Twilio number from a phone—or trigger an outbound reminder call from the Command Center UI (`Dial Reminder`).
-
----
-
-## HIPAA-Aware & Reliability Design
-
-- **No raw audio persistence:** Audio frames stay in memory and are never written to disk or database.
-- **PII-safe logging:** Phone numbers are masked in structured logs; secrets are never logged.
-- **Webhook verification:** `/twilio/*` routes verify `X-Twilio-Signature` (HMAC-SHA1).
-- **Double-booking & retry safety:** `appointments_slot_unique` partial unique index, transactional `idempotency_keys`, two-step `confirmation_tokens`, and 5 s hard tool timeouts.
-
-## Conversation Safety (dates, repetition, rambling)
-
-- **No date math in the model.** The prompt gives only today's date, and `check_availability` accepts the caller's own words (`when: "tomorrow"`, `"Wednesday"`, `"next Friday"`, `"December 9"`). `src/server/domain/dates.ts` resolves them deterministically in the clinic timezone and overrides any `from`/`to` the model guessed. This fixed a real failure where the model mapped "Wednesday" to a Sunday and kept repeating "we're closed on Saturdays".
-- **Closed-day recovery in one tool call.** When the resolved day is a weekend, the tool returns `closed: true` plus the next open weekday's real slots (`nextOpen`), so the agent apologizes once and offers them instead of looping.
-- **One question per reply.** `ReplyBudget` in `conversation-agent.ts` drops the model's role-played extra turns and caps a reply at two sentences / one question. Prose emitted before a tool call is discarded, so the caller never hears the model invent the caller's side of the conversation.
-- **Time-of-day filtering.** "Morning"/"afternoon" is detected server-side and applied to availability, so an afternoon request does not return only 9:00 a.m. slots.
-- **Server owns the booked slot.** The model's `startsAt` is only trusted if it matches a slot the server actually offered. Otherwise the registry matches the caller's own clock time (`12:30 p.m.`) against real availability. This caught the model sending `2024-12-09` on a 2026 call.
-- **Confirmation does not depend on the LLM.** After a `needs_confirmation` result, a clear "yes" completes the booking in code (`tryAutoConfirm`), reads the real slot back, and offers a text. Once a booking exists, `book_appointment` is removed from the tool set so the caller cannot be double-booked.
-- **Phone canonicalization.** `normalizePhone` maps `555-010-0100`, `+1 555 010 0100`, and `(555) 010-0100` to the same `+15550100100`, so a confirmation turn cannot fail with "details changed".
-
-## Honest Limitations
-
-- **Groq free tier is 8K tokens/minute.** A long booking call can hit the limit; the client retries twice after the advertised `retry-after`, but a very active call may still hear "sorry, trouble on my end". Set `LLM_PROVIDER=gemini` (free tier, much higher TPM) if this happens often.
-- **Kokoro is local and CPU-bound.** First audio is ~5–7 s on a laptop CPU; later sentences are faster once the model is warm. Deepgram Aura-2 is the low-latency path when a key is available.
-- **Browser VAD is not a telephone echo canceller.** Use headphones for the cleanest barge-in; speaker output can occasionally be picked up by the mic.
-- **The LLM is still an LLM.** The code guards dates, booking confirmation, and reply length, but it can still phrase things awkwardly. The tools and guardrails, not the prompt, are the source of truth.
-
----
-
-## Verification
-
-```bash
-npm run build   # TypeScript typecheck (tsc --noEmit) + Vite production bundle
-npm test        # Unit + integration test suite (Vitest)
-```
+- **Telnyx** has inbound calls, cold transfer and SMS. Warm transfer and outbound/AMD are Twilio-only so far. The carrier-neutral session makes both an adapter-level change.
+- **No WebRTC or SIP endpoint.** Phone audio arrives through carrier media streams over WebSocket, and the browser simulator uses WebSocket PCM.
+- **Free-tier limits.** Groq allows 8K tokens/minute, so a long, busy call can get rate-limited. The agent retries, then apologizes, and the booking path does not need the LLM to finish.
+- **Not production-hardened.** The dashboard and REST endpoints have no authentication, and media-stream WebSocket upgrades are not signature-checked. No load testing has been done.
+- **Latency.** The next wins are template answers for availability (skipping LLM round 2), speculative TTS on round 1, and streaming STT. They are ranked in [docs/latency](docs/latency/README.md#remaining-budget-largest-first).

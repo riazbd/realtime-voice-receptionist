@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Real-time AI phone receptionist prototype for a dental clinic (local, $0)",
+  "description": "Real-time AI phone receptionist: streaming STT -> LLM (tool calling) -> TTS over Twilio and Telnyx media streams",
   "scripts": {
     "dev": "concurrently -k -n server,web,tts -c cyan,magenta,yellow \"npm:dev:server\" \"npm:dev:web\" \"npm:tts\"",
     "dev:server": "tsx watch --clear-screen=false src/server/index.ts",
@@ -16,6 +16,7 @@
     "test:watch": "vitest",
     "smoke:stt": "node scripts/send-utterance.mjs",
     "smoke:bargein": "node scripts/smoke-bargein.mjs",
+    "bench": "node scripts/bench-latency.mjs",
     "db:up": "docker compose up -d db",
     "db:down": "docker compose down",
     "db:migrate": "tsx src/server/db/migrate.ts"

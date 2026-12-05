@@ -1,0 +1,185 @@
+{
+  "measuredAt": "2026-12-05T19:52:39.634Z",
+  "mode": "audio",
+  "providers": {
+    "stt": {
+      "name": "groq-whisper",
+      "model": "whisper-large-v3"
+    },
+    "llm": {
+      "name": "groq",
+      "model": "openai/gpt-oss-120b"
+    },
+    "tts": {
+      "name": "piper",
+      "model": "en_US-lessac-medium"
+    }
+  },
+  "all": {
+    "n": 8,
+    "stt": {
+      "p50": 305,
+      "p95": 879
+    },
+    "llm_ttft": {
+      "p50": 333,
+      "p95": 1017
+    },
+    "tts_first": {
+      "p50": 306,
+      "p95": 548
+    },
+    "total": {
+      "p50": 980,
+      "p95": 1464
+    },
+    "answer": {
+      "p50": 1387,
+      "p95": 1998
+    }
+  },
+  "noTool": {
+    "n": 4,
+    "stt": {
+      "p50": 303,
+      "p95": 879
+    },
+    "llm_ttft": {
+      "p50": 325,
+      "p95": 513
+    },
+    "tts_first": {
+      "p50": 216,
+      "p95": 306
+    },
+    "total": {
+      "p50": 1335,
+      "p95": 1464
+    },
+    "answer": {
+      "p50": 1335,
+      "p95": 1464
+    }
+  },
+  "toolTurns": {
+    "n": 4,
+    "stt": {
+      "p50": 305,
+      "p95": 431
+    },
+    "llm_ttft": {
+      "p50": 948,
+      "p95": 1017
+    },
+    "tts_first": {
+      "p50": 399,
+      "p95": 548
+    },
+    "total": {
+      "p50": 829,
+      "p95": 980
+    },
+    "answer": {
+      "p50": 1510,
+      "p95": 1998
+    }
+  },
+  "turns": [
+    {
+      "text": "Hi, what time do you open tomorrow?",
+      "heard": "Hi, I would like to book a cleaning appointment for next Thursday afternoon.",
+      "reply": "One moment, let me check. We have Thursday, Dec 10 at 12 PM, 12:30 PM, or 1 PM—does any of those work for you?",
+      "tools": [
+        "check_availability"
+      ],
+      "sttMs": 431,
+      "llmFirstTokenMs": 1017,
+      "ttsFirstAudioMs": 460,
+      "totalMs": 980,
+      "answerMs": 1987
+    },
+    {
+      "text": "Do you have anything Friday afternoon for a cleaning?",
+      "heard": "1 p.m. please.",
+      "reply": "Great, could you please tell me your full name for the booking?",
+      "tools": [],
+      "sttMs": 303,
+      "llmFirstTokenMs": 513,
+      "ttsFirstAudioMs": 216,
+      "totalMs": 1335,
+      "answerMs": 1335
+    },
+    {
+      "text": "What about Thursday morning instead?",
+      "heard": "Hi, I would like to book a cleaning appointment for next Thursday afternoon.",
+      "reply": "Sure thing—may I have your full name, please?",
+      "tools": [],
+      "sttMs": 488,
+      "llmFirstTokenMs": 325,
+      "ttsFirstAudioMs": 273,
+      "totalMs": 1387,
+      "answerMs": 1387
+    },
+    {
+      "text": "Do you take new patients?",
+      "heard": "Yes, please.",
+      "reply": "Could you provide your full name so I can finalize the appointment?",
+      "tools": [],
+      "sttMs": 300,
+      "llmFirstTokenMs": 213,
+      "ttsFirstAudioMs": 306,
+      "totalMs": 1190,
+      "answerMs": 1190
+    },
+    {
+      "text": "Hi, what time do you open tomorrow?",
+      "heard": "Hi, I would like to book a cleaning appointment for next Thursday afternoon.",
+      "reply": "One moment, let me check. We have Thursday, December 10 at 12:00 PM, 12:30 PM, or 1:00 PM; which time works for you?",
+      "tools": [
+        "check_availability"
+      ],
+      "sttMs": 424,
+      "llmFirstTokenMs": 948,
+      "ttsFirstAudioMs": 548,
+      "totalMs": 829,
+      "answerMs": 1998
+    },
+    {
+      "text": "Do you have anything Friday afternoon for a cleaning?",
+      "heard": "1 p.m. please.",
+      "reply": "Sure, let me take a look. John Doe, Thursday, December 10 at 1:00 PM with Dr. Arjun Patel—does that sound correct?",
+      "tools": [
+        "book_appointment"
+      ],
+      "sttMs": 305,
+      "llmFirstTokenMs": 311,
+      "ttsFirstAudioMs": 399,
+      "totalMs": 831,
+      "answerMs": 1510
+    },
+    {
+      "text": "What about Thursday morning instead?",
+      "heard": "Hi, I would like to book a cleaning appointment for next Thursday afternoon.",
+      "reply": "May I have your full name to complete the booking, please?",
+      "tools": [],
+      "sttMs": 879,
+      "llmFirstTokenMs": 333,
+      "ttsFirstAudioMs": 206,
+      "totalMs": 1464,
+      "answerMs": 1464
+    },
+    {
+      "text": "Do you take new patients?",
+      "heard": "Yes, please.",
+      "reply": "You're all set for Thursday, December 10 at 1:00 PM with Dr. Arjun Patel. Would you like a text confirmation?",
+      "tools": [
+        "book_appointment"
+      ],
+      "sttMs": 292,
+      "llmFirstTokenMs": null,
+      "ttsFirstAudioMs": 388,
+      "totalMs": 714,
+      "answerMs": 714
+    }
+  ]
+}
