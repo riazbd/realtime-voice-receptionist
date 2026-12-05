@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Voice Console — Riverside Dental AI Operations</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <!-- ENTERPRISE LEFT NAVIGATION RAIL -->
+      <aside class="sidebar" aria-label="Workspace navigation">
+        <div class="sidebar-brand">
+          <div class="brand-logo" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+              <line x1="12" y1="19" x2="12" y2="22" />
+            </svg>
+          </div>
+          <div class="brand-copy">
+            <div class="brand-title" id="clinic-name">Riverside Dental</div>
+            <div class="brand-sub">Voice Engine v2.4 · Prod</div>
+          </div>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-label">Operations</div>
+          <a class="nav-item active" href="/">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.79 19.79 0 0 1 2.12 4.18 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.9.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+            <span>Voice Console</span>
+          </a>
+          <a class="nav-item" href="#clinic-board">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+            <span>Clinic Schedule</span>
+          </a>
+          <a class="nav-item" href="#outbound-card">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            <span>Outbound Dialer</span>
+          </a>
+          <a class="nav-item" href="/dashboard.html">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3v18h18"/><rect x="7" y="10" width="3" height="7"/><rect x="12" y="6" width="3" height="11"/><rect x="17" y="13" width="3" height="4"/></svg>
+            <span>Event Telemetry</span>
+          </a>
+        </div>
+
+        <div class="sidebar-health">
+          <div class="nav-label">System Health</div>
+          <div class="health-list">
+            <div class="health-row">
+              <span>Streaming STT</span>
+              <span class="health-val" id="health-stt"><i class="dot-ind ok"></i>—</span>
+            </div>
+            <div class="health-row">
+              <span>LLM Engine</span>
+              <span class="health-val" id="health-llm"><i class="dot-ind ok"></i>—</span>
+            </div>
+            <div class="health-row">
+              <span>Neural TTS</span>
+              <span class="health-val" id="health-tts"><i class="dot-ind ok"></i>—</span>
+            </div>
+            <div class="health-row">
+              <span>PostgreSQL</span>
+              <span class="health-val" id="health-db"><i class="dot-ind"></i>checking</span>
+            </div>
+            <div class="health-row">
+              <span>Twilio Trunk</span>
+              <span class="health-val" id="health-twilio"><i class="dot-ind"></i>checking</span>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- MAIN WORKSPACE -->
+      <div class="workspace">
+        <header class="topbar">
+          <div class="breadcrumb">
+            <span class="crumb-muted">Workspace</span>
+            <span class="crumb-sep">/</span>
+            <span class="crumb-muted">Riverside Dental</span>
+            <span class="crumb-sep">/</span>
+            <span class="crumb-active">Live Voice Console</span>
+          </div>
+          <div class="topbar-actions">
+            <span class="sys-chip" id="twilio-badge" title="Twilio Programmable Voice status">PSTN: checking…</span>
+            <span class="sys-chip" id="sla-chip">SLA Target &lt; 900 ms</span>
+            <span class="pill" id="status-pill" data-state="idle">
+              <span class="dot"></span><span id="status-text">Idle</span>
+            </span>
+          </div>
+        </header>
+
+        <main class="console-grid">
+          <!-- PRIMARY COLUMN: Call Stage + Conversation + Clinic Operations -->
+          <div class="primary-col">
+            <!-- CALL STAGE & REAL-TIME AUDIO VISUALIZER -->
+            <section class="panel stage-panel" aria-label="Call stage">
+              <div class="stage-top">
+                <div class="stage-identity">
+                  <div class="stage-title-row">
+                    <h1>Inbound Receptionist Line</h1>
+                    <span class="session-tag mono" id="call-id" title="Active call UUID">NO SESSION</span>
+                  </div>
+                  <div class="stage-meta-row">
+                    <span id="providers">Loading pipeline…</span>
+                    <span class="meta-dot">•</span>
+                    <span>Mic: <strong id="mic-state">standby</strong></span>
+                    <span class="meta-dot">•</span>
+                    <span>Mode: <strong id="vad-state">off</strong></span>
+                  </div>
+                </div>
+
+                <div class="stage-controls">
+                  <div class="timer-block">
+                    <span class="timer-label" id="timer-label">Ready</span>
+                    <span class="timer" id="timer">00:00</span>
+                  </div>
+                  <button class="btn btn-primary" id="call-btn" aria-label="Start call">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.79 19.79 0 0 1 2.12 4.18 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.9.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+                    <span>Start Call</span>
+                  </button>
+                  <button class="btn btn-warn" id="bargein-btn" disabled title="Simulate caller interruption mid-sentence">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+                    <span>Interrupt</span>
+                  </button>
+                  <button class="btn btn-danger" id="hangup-btn" aria-label="Hang up" disabled hidden>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45c.9.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.79 0 0 1-6-6A19.79 19.79 0 0 1 2.12 4.18 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+                    <span>End Call</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- LIVE AUDIO SPECTRUM CANVAS -->
+              <div class="waveform-wrap">
+                <canvas id="waveform" width="760" height="56" aria-label="Live audio spectrum"></canvas>
+                <div class="interim-bar" id="interim-bar" hidden>
+                  <span class="interim-dot"></span>
+                  <span id="interim-text">Listening…</span>
+                </div>
+              </div>
+
+              <!-- TRANSCRIPT STREAM -->
+              <div class="transcript-head">
+                <h2>Live Transcript &amp; Agent Actions</h2>
+                <span class="count mono" id="turn-count">0 turns</span>
+              </div>
+              <div class="transcript" id="transcript" aria-live="polite">
+                <div class="empty" id="empty">
+                  <div class="empty-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+                  </div>
+                  <div class="empty-title">Ready for live voice or simulated call</div>
+                  <div class="empty-sub">Click <strong>Start Call</strong> to speak over streaming PCM, or trigger any scenario preset below without a microphone.</div>
+                </div>
+              </div>
+
+              <!-- NO-MIC SIMULATION TOOLBAR -->
+              <div class="sim-toolbar">
+                <div class="preset-strip">
+                  <span class="strip-label">Simulate:</span>
+                  <button class="chip-btn preset-btn" data-text="Hi, what cleaning openings do you have tomorrow afternoon?">Check openings</button>
+                  <button class="chip-btn preset-btn" data-text="Book a dental cleaning for Alex Rivera at +1 555 0142 for the first afternoon opening.">Book cleaning</button>
+                  <button class="chip-btn preset-btn" data-text="Yes, please confirm that appointment and send me a text.">Confirm + SMS</button>
+                  <button class="chip-btn preset-btn" data-text="Can I speak to a human at the front desk please?">Transfer</button>
+                </div>
+                <form class="sim-form" id="sim-form">
+                  <input id="sim-input" type="text" placeholder="Send simulated caller speech during active call…" autocomplete="off" />
+                  <button type="submit" id="sim-send" class="btn btn-secondary" disabled>Send Turn</button>
+                </form>
+              </div>
+            </section>
+
+            <!-- POSTGRESQL CLINIC OPERATIONS -->
+            <section class="panel clinic-panel" id="clinic-board" aria-label="Live PostgreSQL Clinic State">
+              <div class="panel-head">
+                <div>
+                  <h2>Clinic Operations Database</h2>
+                  <p class="panel-sub" id="db-status">Syncing PostgreSQL…</p>
+                </div>
+                <div class="tab-bar" role="tablist">
+                  <button class="tab-btn active" data-tab="appointments">Appointments <span class="tab-count" id="count-appts">0</span></button>
+                  <button class="tab-btn" data-tab="outbox">SMS &amp; Inbox <span class="tab-count" id="count-comms">0</span></button>
+                  <button class="tab-btn" data-tab="calls">Call Records <span class="tab-count" id="count-calls">0</span></button>
+                </div>
+              </div>
+              <div class="table-scroll">
+                <div class="tab-pane" id="pane-appointments">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Slot Time</th>
+                        <th>Patient</th>
+                        <th>Provider</th>
+                        <th>Reason</th>
+                        <th>Status</th>
+                        <th></th>
+                      </tr>
+                    </thead>
+                    <tbody id="appts-rows">
+                      <tr><td colspan="6" class="muted">No appointments loaded yet.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <div class="tab-pane" id="pane-outbox" hidden>
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Channel</th>
+                        <th>Recipient</th>
+                        <th>Payload</th>
+                        <th>Delivery</th>
+                      </tr>
+                    </thead>
+                    <tbody id="comms-rows">
+                      <tr><td colspan="4" class="muted">No SMS or front-desk messages yet.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <div class="tab-pane" id="pane-calls" hidden>
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Call ID</th>
+                        <th>Caller</th>
+                        <th>Outcome</th>
+                        <th>Failures</th>
+                      </tr>
+                    </thead>
+                    <tbody id="calls-rows">
+                      <tr><td colspan="4" class="muted">No calls recorded yet.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- RIGHT INSPECTOR COLUMN -->
+          <aside class="inspector-col" aria-label="Engineering telemetry">
+            <section class="panel inspector-panel">
+              <div class="panel-head compact">
+                <h2>Turn Latency Waterfall</h2>
+                <span class="mono badge-live" id="tele-sample">LIVE</span>
+              </div>
+              <div class="kpi-grid">
+                <div class="kpi-box"><span>P50 E2E</span><strong id="kpi-p50">—</strong></div>
+                <div class="kpi-box"><span>P95 E2E</span><strong id="kpi-p95">—</strong></div>
+                <div class="kpi-box"><span>Avg STT</span><strong id="kpi-stt">—</strong></div>
+              </div>
+              <div class="waterfall-legend">
+                <span><i class="swatch sw-stt"></i>STT</span>
+                <span><i class="swatch sw-llm"></i>LLM TTFT</span>
+                <span><i class="swatch sw-tts"></i>TTS TTFB</span>
+              </div>
+              <div class="waterfall-list" id="waterfall-list">
+                <div class="muted empty-note">Run a turn to inspect STT → LLM → TTS timing breakdown.</div>
+              </div>
+            </section>
+
+            <section class="panel inspector-panel">
+              <div class="panel-head compact">
+                <h2>Barge-In Context Guardrail</h2>
+                <span class="mono muted-tag">heard-only</span>
+              </div>
+              <div id="bargein-box" class="bargein-box">
+                <div class="muted empty-note">Interrupt Riley mid-sentence to inspect exact generated text vs. heard-only prefix committed to LLM history.</div>
+              </div>
+            </section>
+
+            <section class="panel inspector-panel" id="outbound-card">
+              <div class="panel-head compact">
+                <h2>Outbound Reminder Dialer</h2>
+                <span class="mono muted-tag">Twilio / Sim</span>
+              </div>
+              <form class="outbound-form" id="outbound-form">
+                <input id="outbound-phone" type="tel" placeholder="+1 555 0142" value="+1 555 0142" />
+                <button type="submit" id="outbound-btn" class="btn btn-primary btn-sm">Dial Reminder</button>
+              </form>
+              <p class="field-hint">Places a real Twilio outbound confirmation call when configured, or previews the outbound flow.</p>
+            </section>
+
+            <section class="panel inspector-panel">
+              <div class="panel-head compact">
+                <h2>Tool Audit Log</h2>
+                <span class="mono muted-tag">idempotent</span>
+              </div>
+              <div id="tool-log" class="tool-log">
+                <div class="muted empty-note">Tool invocations (availability, booking, reschedule, SMS, transfer) appear here with execution ms.</div>
+              </div>
+            </section>
+          </aside>
+        </main>
+      </div>
+    </div>
+
+    <div class="toasts" id="toasts" aria-live="assertive"></div>
+    <script type="module" src="/phone.ts"></script>
+  </body>
+</html>

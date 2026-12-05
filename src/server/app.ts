@@ -1,0 +1,367 @@
+import { createServer, type Server } from "node:http";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import express, { type Request, type Response } from "express";
+import { WebSocketServer } from "ws";
+import { z } from "zod";
+import type { AppConfig } from "./config.js";
+import { loadConfig, ttsAssetsPresent } from "./config.js";
+import { createLogger, type Logger } from "./logger.js";
+import { createSttProvider } from "./providers/stt/index.js";
+import type { SttProvider } from "./providers/stt/types.js";
+import { createLlmProvider } from "./providers/llm/index.js";
+import type { LlmProvider } from "./providers/llm/types.js";
+import { createTtsProvider, logTtsHealth } from "./providers/tts/index.js";
+import type { TtsProvider } from "./providers/tts/types.js";
+import {
+  buildStreamTwiml,
+  TwilioMediaStreamSession,
+  TwilioRestClient,
+  verifyTwilioSignature,
+} from "./providers/telephony/twilio.js";
+import type { ToolExecutor } from "./tools/executor.js";
+import { createDatabase, type Database } from "./db/pool.js";
+import { ToolRegistry } from "./tools/registry.js";
+import { DashboardHub } from "./ws/dashboard.js";
+import { PhoneSession } from "./ws/phone.js";
+
+export interface RunningServer {
+  server: Server;
+  port: number;
+  url: string;
+  logger: Logger;
+  stt: SttProvider;
+  llm: LlmProvider;
+  tts: TtsProvider;
+  hub: DashboardHub;
+  close(): Promise<void>;
+}
+
+const OutboundCallBody = z.object({
+  to: z.string().min(7).max(24),
+  patientName: z.string().max(80).optional(),
+  appointmentLabel: z.string().max(160).optional(),
+});
+
+export async function startServer(
+  config: AppConfig,
+  overrides: {
+    stt?: SttProvider;
+    llm?: LlmProvider;
+    tts?: TtsProvider;
+    tools?: ToolExecutor;
+    port?: number;
+  } = {},
+): Promise<RunningServer> {
+  const logger = createLogger(config.logLevel);
+  const hub = new DashboardHub(logger);
+  const stt = overrides.stt ?? createSttProvider(config, logger);
+  const llm = overrides.llm ?? createLlmProvider(config, logger);
+  const tts = overrides.tts ?? createTtsProvider(config, logger);
+  const db: Database | null = overrides.tools ? null : await createDatabase(config.databaseUrl, logger);
+  const twilioClient =
+    config.twilioAccountSid && config.twilioAuthToken
+      ? new TwilioRestClient(config.twilioAccountSid, config.twilioAuthToken)
+      : null;
+  const tools: ToolExecutor = overrides.tools ?? new ToolRegistry(db!, config, logger, twilioClient);
+  const startedAt = Date.now();
+
+  const app = express();
+  app.disable("x-powered-by");
+  app.use(express.json({ limit: "256kb" }));
+  app.use(express.urlencoded({ extended: false }));
+
+  app.get("/api/health", (_req, res) => {
+    res.setHeader("cache-control", "no-store");
+    res.json({
+      ok: true,
+      uptimeSec: Math.round((Date.now() - startedAt) / 1000),
+      clinic: config.clinicName,
+      tz: config.clinicTz,
+      sttMode: typeof stt.openStream === "function" ? "streaming" : "utterance",
+      twilioConfigured: Boolean(twilioClient?.configured && config.twilioPhoneNumber),
+      twilioNumber: config.twilioPhoneNumber || null,
+      providers: {
+        stt: { name: stt.name, model: stt.model },
+        llm: { name: config.llmProvider, model: config.llmModel },
+        tts: {
+          name: config.ttsProvider,
+          model:
+            config.ttsProvider === "deepgram"
+              ? config.deepgramTtsModel
+              : config.ttsProvider === "kokoro"
+                ? config.kokoroVoice
+                : config.piperModel,
+        },
+      },
+      ttsAssetsPresent: ttsAssetsPresent(config),
+    });
+  });
+
+  app.get("/api/clinic/state", async (_req, res) => {
+    res.setHeader("cache-control", "no-store");
+    if (!db) {
+      res.json({
+        dbConnected: false,
+        providers: [],
+        appointments: [],
+        patients: [],
+        messages: [],
+        smsOutbox: [],
+        calls: [],
+        stats: hub.stats,
+      });
+      return;
+    }
+
+    const [providers, appointments, patients, messages, smsOutbox, calls] = await Promise.all([
+      db.query("SELECT id, name, specialty FROM providers ORDER BY name"),
+      db.query(
+        `SELECT a.id, a.provider_id, p.name AS provider_name, a.patient_name, a.patient_phone,
+                a.starts_at, a.duration_min, a.status, a.reason, a.created_at
+         FROM appointments a
+         JOIN providers p ON p.id = a.provider_id
+         ORDER BY a.starts_at ASC
+         LIMIT 50`,
+      ),
+      db.query("SELECT id, name, phone, notes FROM patients ORDER BY created_at DESC LIMIT 20"),
+      db.query("SELECT id, name, phone, message, status, created_at FROM messages_inbox ORDER BY created_at DESC LIMIT 20"),
+      db.query("SELECT id, phone, message, status, created_at FROM sms_outbox ORDER BY created_at DESC LIMIT 20"),
+      db.query("SELECT id, started_at, ended_at, caller_number, outcome, failure_count FROM calls ORDER BY started_at DESC LIMIT 20"),
+    ]);
+
+    res.json({
+      dbConnected: true,
+      providers: providers.rows,
+      appointments: appointments.rows,
+      patients: patients.rows,
+      messages: messages.rows,
+      smsOutbox: smsOutbox.rows,
+      calls: calls.rows,
+      stats: hub.stats,
+    });
+  });
+
+  app.post("/api/appointments/:id/cancel", async (req, res) => {
+    if (!db) {
+      res.status(503).json({ error: "database_unavailable" });
+      return;
+    }
+    const parsedId = z.string().uuid().safeParse(req.params.id);
+    if (!parsedId.success) {
+      res.status(400).json({ error: "invalid_appointment_id" });
+      return;
+    }
+    const result = await db.query(
+      "UPDATE appointments SET status = 'cancelled', updated_at = now() WHERE id = $1 AND status IN ('booked','confirmed') RETURNING id",
+      [parsedId.data],
+    );
+    if (!result.rowCount) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    hub.publish({ kind: "clinic_updated", reason: "appointment_cancelled", at: new Date().toISOString() });
+    res.json({ ok: true, id: parsedId.data });
+  });
+
+  app.post("/api/calls/outbound", async (req, res) => {
+    const parsed = OutboundCallBody.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "invalid_request", issues: parsed.error.issues });
+      return;
+    }
+    const { to, patientName, appointmentLabel } = parsed.data;
+    if (!twilioClient?.configured || !config.twilioPhoneNumber) {
+      res.status(200).json({
+        ok: true,
+        mode: "simulated",
+        message: "Twilio credentials not set in .env; run outbound reminder in the browser simulator.",
+        greeting: buildOutboundGreeting(config.clinicName, patientName, appointmentLabel),
+      });
+      return;
+    }
+
+    const baseUrl = resolveBaseUrl(req, config);
+    const twimlUrl = new URL(`${baseUrl}/twilio/outbound-twiml`);
+    if (patientName) twimlUrl.searchParams.set("patientName", patientName);
+    if (appointmentLabel) twimlUrl.searchParams.set("appointmentLabel", appointmentLabel);
+
+    try {
+      const created = await twilioClient.createOutboundCall({
+        to,
+        from: config.twilioPhoneNumber,
+        url: twimlUrl.toString(),
+        statusCallback: `${baseUrl}/twilio/status`,
+      });
+      res.json({ ok: true, mode: "twilio", callSid: created.sid, status: created.status });
+    } catch (error) {
+      logger.warn("outbound call failed", { error: String(error) });
+      res.status(502).json({ ok: false, error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  app.post("/twilio/voice", (req, res) => {
+    if (!validateTwilioWebhook(req, res, config)) return;
+    const baseUrl = resolveBaseUrl(req, config);
+    const wsUrl = baseUrl.replace(/^http/i, "ws") + "/ws/twilio";
+    const callerNumber = typeof req.body?.From === "string" ? req.body.From : undefined;
+    const callSid = typeof req.body?.CallSid === "string" ? req.body.CallSid : undefined;
+    res.type("text/xml").send(buildStreamTwiml({ wsUrl, callerNumber, callSid, direction: "inbound" }));
+  });
+
+  app.post("/twilio/outbound-twiml", (req, res) => {
+    if (!validateTwilioWebhook(req, res, config)) return;
+    const baseUrl = resolveBaseUrl(req, config);
+    const wsUrl = baseUrl.replace(/^http/i, "ws") + "/ws/twilio";
+    const callerNumber = typeof req.body?.To === "string" ? req.body.To : undefined;
+    const callSid = typeof req.body?.CallSid === "string" ? req.body.CallSid : undefined;
+    const patientName = typeof req.query.patientName === "string" ? req.query.patientName : undefined;
+    const appointmentLabel = typeof req.query.appointmentLabel === "string" ? req.query.appointmentLabel : undefined;
+    const customGreeting = buildOutboundGreeting(config.clinicName, patientName, appointmentLabel);
+    res.type("text/xml").send(
+      buildStreamTwiml({ wsUrl, callerNumber, callSid, direction: "outbound", customGreeting }),
+    );
+  });
+
+  app.post("/twilio/status", (req, res) => {
+    if (!validateTwilioWebhook(req, res, config)) return;
+    logger.info("twilio status callback", {
+      callStatus: req.body?.CallStatus,
+      answeredBy: req.body?.AnsweredBy,
+    });
+    res.status(204).end();
+  });
+
+  const webRoot = path.resolve(process.cwd(), "dist/web");
+  if (existsSync(webRoot)) {
+    app.use(express.static(webRoot, { index: "index.html" }));
+  } else {
+    app.get("/", (_req, res) => {
+      res.type("text/html").send(
+        `<!doctype html><meta charset="utf-8"><title>Dental receptionist</title>
+         <body style="font-family:system-ui;max-width:40rem;margin:4rem auto;line-height:1.6">
+         <h1>Backend is running</h1>
+         <p>The client is served by Vite in development.</p>
+         <p><a href="http://localhost:5173">Open the Clinic Command Center on :5173</a></p>
+         <p><a href="http://localhost:5173/dashboard.html">Open the full telemetry table on :5173</a></p>
+         <p><small>Production: run <code>npm run build</code>, then this server serves <code>dist/web</code> on port ${config.port}.</small></p>
+         </body>`,
+      );
+    });
+  }
+
+  const httpServer = createServer(app);
+  const phoneWss = new WebSocketServer({ noServer: true });
+  const dashboardWss = new WebSocketServer({ noServer: true });
+  const twilioWss = new WebSocketServer({ noServer: true });
+
+  phoneWss.on("connection", (socket, request) => {
+    new PhoneSession(socket, { config, logger, stt, llm, tts, hub, tools, db });
+    logger.debug("phone client connected", { remote: request.socket.remoteAddress });
+  });
+
+  dashboardWss.on("connection", (socket) => hub.add(socket));
+
+  twilioWss.on("connection", (socket) => {
+    new TwilioMediaStreamSession(socket, {
+      config,
+      logger,
+      stt,
+      llm,
+      tts,
+      hub,
+      tools,
+      db,
+      twilioClient,
+    });
+    logger.info("twilio media stream connected");
+  });
+
+  httpServer.on("upgrade", (request, socket, head) => {
+    const pathname = safePathname(request.url);
+    if (pathname === "/ws/phone") {
+      phoneWss.handleUpgrade(request, socket, head, (ws) => phoneWss.emit("connection", ws, request));
+    } else if (pathname === "/ws/dashboard") {
+      dashboardWss.handleUpgrade(request, socket, head, (ws) => dashboardWss.emit("connection", ws, request));
+    } else if (pathname === "/ws/twilio") {
+      twilioWss.handleUpgrade(request, socket, head, (ws) => twilioWss.emit("connection", ws, request));
+    } else {
+      socket.destroy();
+    }
+  });
+
+  const port = overrides.port ?? config.port;
+  await new Promise<void>((resolve, reject) => {
+    httpServer.once("error", reject);
+    httpServer.listen(port, config.host, () => {
+      httpServer.off("error", reject);
+      resolve();
+    });
+  });
+
+  const address = httpServer.address();
+  const actualPort = typeof address === "object" && address ? address.port : port;
+  logger.info("server listening", { url: `http://${config.host}:${actualPort}`, stt: stt.name });
+  void logTtsHealth(tts, logger);
+
+  return {
+    server: httpServer,
+    port: actualPort,
+    url: `http://${config.host}:${actualPort}`,
+    logger,
+    stt,
+    llm,
+    tts,
+    hub,
+    close: async () => {
+      for (const client of phoneWss.clients) client.terminate();
+      for (const client of dashboardWss.clients) client.terminate();
+      for (const client of twilioWss.clients) client.terminate();
+      phoneWss.close();
+      dashboardWss.close();
+      twilioWss.close();
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      await db?.close();
+    },
+  };
+}
+
+function buildOutboundGreeting(clinic: string, patientName?: string, appointmentLabel?: string): string {
+  const who = patientName ? `for ${patientName}` : "";
+  const when = appointmentLabel ? ` about your upcoming appointment on ${appointmentLabel}` : "";
+  return `Hi, this is Riley calling from ${clinic} ${who}${when}. Do you have a quick moment to confirm or reschedule?`.replace(/\s+/g, " ");
+}
+
+function resolveBaseUrl(req: Request, config: AppConfig): string {
+  if (config.publicBaseUrl) return config.publicBaseUrl;
+  const proto = (req.headers["x-forwarded-proto"] as string | undefined) || req.protocol || "http";
+  const host = (req.headers["x-forwarded-host"] as string | undefined) || req.get("host") || `localhost:${config.port}`;
+  return `${proto}://${host}`;
+}
+
+function validateTwilioWebhook(req: Request, res: Response, config: AppConfig): boolean {
+  if (!config.twilioValidateSignature || !config.twilioAuthToken) return true;
+  const signature = req.header("x-twilio-signature");
+  const fullUrl = `${resolveBaseUrl(req, config)}${req.originalUrl}`;
+  const valid = verifyTwilioSignature(config.twilioAuthToken, fullUrl, (req.body ?? {}) as Record<string, unknown>, signature);
+  if (!valid) {
+    res.status(403).send("Invalid Twilio signature");
+    return false;
+  }
+  return true;
+}
+
+function safePathname(rawUrl: string | undefined): string {
+  try {
+    return new URL(rawUrl ?? "/", "http://localhost").pathname;
+  } catch {
+    return "/";
+  }
+}
+
+export function configFromEnv(): AppConfig {
+  return loadConfig();
+}
+
+export const serverRoot = path.dirname(fileURLToPath(import.meta.url));

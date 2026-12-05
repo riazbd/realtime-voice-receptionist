@@ -1,0 +1,20 @@
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: dental-db
+    environment:
+      POSTGRES_USER: reception
+      POSTGRES_PASSWORD: reception
+      POSTGRES_DB: reception
+    ports:
+      - "5433:5432"
+    volumes:
+      - dental_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U reception -d reception"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  dental_pgdata:

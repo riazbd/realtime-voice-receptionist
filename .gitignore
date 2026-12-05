@@ -1,0 +1,23 @@
+node_modules/
+dist/
+coverage/
+*.log
+.DS_Store
+
+# secrets
+.env
+.env.*
+!.env.example
+
+# local model weights (downloaded by `npm run setup:tts`; too large for git)
+.voices/
+models/
+*.onnx
+
+# python sidecar
+.venv/
+__pycache__/
+*.pyc
+
+# private application notes (not part of the project)
+application/
