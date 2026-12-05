@@ -7,7 +7,7 @@ import { beginReschedule, completeReschedule, type RescheduleInput } from "../do
 import { getAvailability } from "../domain/slots.js";
 import { detectClockTime, detectTimeOfDay, nextOpenDate, resolveDateHint, type ClockTime } from "../domain/dates.js";
 import { addDays, clinicParts, formatClinicDate, formatClinicDateTime, zonedTimeToUtc } from "../domain/time.js";
-import type { TwilioRestClient } from "../providers/telephony/twilio.js";
+import type { SmsSender } from "../providers/telephony/types.js";
 
 const TOOL_TIMEOUT_MS = 5_000;
 
@@ -52,7 +52,7 @@ export class ToolRegistry implements ToolExecutor {
     private readonly db: Database,
     private readonly config: AppConfig,
     private readonly logger: Logger,
-    private readonly twilioClient?: TwilioRestClient | null,
+    private readonly sms?: SmsSender | null,
   ) {}
 
   async execute(call: ToolCall, ctx: ToolContext): Promise<ToolResult> {
@@ -399,21 +399,19 @@ export class ToolRegistry implements ToolExecutor {
 
     const body = message.slice(0, 320);
     let status = "queued_mock";
-    if (this.twilioClient?.configured && this.config.twilioPhoneNumber) {
+    if (this.sms) {
       try {
-        await this.twilioClient.sendSms({
-          to: phone,
-          from: this.config.twilioPhoneNumber,
-          body,
-        });
-        status = "sent_twilio";
-        this.logger.info("twilio sms dispatched", { callId: ctx.callId, to: maskPhone(phone) });
+        await this.sms.send({ to: phone, body });
+        status = `sent_${this.sms.name}`;
+        this.logger.info("sms dispatched", { callId: ctx.callId, via: this.sms.name, to: maskPhone(phone) });
       } catch (error) {
-        this.logger.warn("twilio sms failed, falling back to outbox", {
+        this.logger.warn("sms failed, kept in outbox", {
           callId: ctx.callId,
+          via: this.sms.name,
           to: maskPhone(phone),
           error: error instanceof Error ? error.message : String(error),
         });
+        status = `failed_${this.sms.name}`;
       }
     }
 
@@ -421,6 +419,9 @@ export class ToolRegistry implements ToolExecutor {
       "INSERT INTO sms_outbox (call_id, phone, message, status) VALUES ($1, $2, $3, $4)",
       [ctx.callId, phone, body, status],
     );
+    if (status.startsWith("failed_")) {
+      return fail("sms_failed", "The text could not be sent. Apologize briefly and say the front desk will follow up.");
+    }
     return ok({
       queued: true,
       delivery: status,

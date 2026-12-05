@@ -42,6 +42,13 @@ export interface AppConfig {
   twilioPhoneNumber: string;
   twilioTransferNumber: string;
   twilioValidateSignature: boolean;
+  /** warm: brief staff and let them accept before connecting; cold: dial straight through. */
+  transferMode: "warm" | "cold";
+  telnyxApiKey: string;
+  /** Base64 Ed25519 public key from the Telnyx portal, for webhook signatures. */
+  telnyxPublicKey: string;
+  telnyxPhoneNumber: string;
+  telnyxTransferNumber: string;
 }
 
 const LOG_LEVELS: LogLevel[] = ["debug", "info", "warn", "error"];
@@ -141,6 +148,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     twilioPhoneNumber: env.TWILIO_PHONE_NUMBER?.trim() || "",
     twilioTransferNumber: env.TWILIO_TRANSFER_NUMBER?.trim() || "",
     twilioValidateSignature: (env.TWILIO_VALIDATE_SIGNATURE?.trim() || "true").toLowerCase() !== "false",
+    transferMode: enumValue(env.TRANSFER_MODE, ["warm", "cold"] as const, "TRANSFER_MODE", "warm"),
+    telnyxApiKey: stripQuotes(env.TELNYX_API_KEY),
+    telnyxPublicKey: stripQuotes(env.TELNYX_PUBLIC_KEY),
+    telnyxPhoneNumber: env.TELNYX_PHONE_NUMBER?.trim() || "",
+    telnyxTransferNumber: env.TELNYX_TRANSFER_NUMBER?.trim() || env.TWILIO_TRANSFER_NUMBER?.trim() || "",
   };
 }
 

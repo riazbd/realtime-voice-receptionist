@@ -16,10 +16,23 @@ import { createTtsProvider, logTtsHealth } from "./providers/tts/index.js";
 import type { TtsProvider } from "./providers/tts/types.js";
 import {
   buildStreamTwiml,
-  TwilioMediaStreamSession,
   TwilioRestClient,
+  TwilioSmsSender,
+  twilioWire,
   verifyTwilioSignature,
 } from "./providers/telephony/twilio.js";
+import {
+  encodeClientState,
+  parseTelnyxWebhook,
+  TelnyxCallControl,
+  TelnyxRestClient,
+  TelnyxSmsSender,
+  telnyxWire,
+  verifyTelnyxSignature,
+} from "./providers/telephony/telnyx.js";
+import { TwilioCallControl, TwilioWarmTransfer } from "./providers/telephony/warm-transfer.js";
+import { CallRegistry, CarrierMediaSession, type CarrierTiming } from "./providers/telephony/media-session.js";
+import type { SmsSender } from "./providers/telephony/types.js";
 import type { ToolExecutor } from "./tools/executor.js";
 import { createDatabase, type Database } from "./db/pool.js";
 import { ToolRegistry } from "./tools/registry.js";
@@ -52,6 +65,8 @@ export async function startServer(
     tts?: TtsProvider;
     tools?: ToolExecutor;
     port?: number;
+    /** Test hook: shorter silence / outbound-greeting timers on phone calls. */
+    carrierTiming?: CarrierTiming;
   } = {},
 ): Promise<RunningServer> {
   const logger = createLogger(config.logLevel);
@@ -64,12 +79,51 @@ export async function startServer(
     config.twilioAccountSid && config.twilioAuthToken
       ? new TwilioRestClient(config.twilioAccountSid, config.twilioAuthToken)
       : null;
-  const tools: ToolExecutor = overrides.tools ?? new ToolRegistry(db!, config, logger, twilioClient);
+  const telnyxClient = config.telnyxApiKey ? new TelnyxRestClient(config.telnyxApiKey) : null;
+  const smsSender: SmsSender | null =
+    twilioClient && config.twilioPhoneNumber
+      ? new TwilioSmsSender(twilioClient, config.twilioPhoneNumber)
+      : telnyxClient && config.telnyxPhoneNumber
+        ? new TelnyxSmsSender(telnyxClient, config.telnyxPhoneNumber)
+        : null;
+  const tools: ToolExecutor = overrides.tools ?? new ToolRegistry(db!, config, logger, smsSender);
+  const callRegistry = new CallRegistry();
+  const warmTransfer =
+    twilioClient && config.twilioPhoneNumber && config.twilioTransferNumber
+      ? new TwilioWarmTransfer(twilioClient, {
+          fromNumber: config.twilioPhoneNumber,
+          staffNumber: config.twilioTransferNumber,
+          logger,
+        })
+      : null;
+  const twilioControl = twilioClient
+    ? new TwilioCallControl(twilioClient, {
+        transferNumber: config.twilioTransferNumber,
+        mode: config.transferMode,
+        publicBaseUrl: config.publicBaseUrl,
+        warm: warmTransfer,
+        logger,
+      })
+    : null;
+  const telnyxControl = telnyxClient
+    ? new TelnyxCallControl(telnyxClient, {
+        transferNumber: config.telnyxTransferNumber,
+        fromNumber: config.telnyxPhoneNumber,
+      })
+    : null;
   const startedAt = Date.now();
 
   const app = express();
   app.disable("x-powered-by");
-  app.use(express.json({ limit: "256kb" }));
+  // Keep the raw bytes: Telnyx signs the exact body, not a re-serialized one.
+  app.use(
+    express.json({
+      limit: "256kb",
+      verify: (req, _res, buf) => {
+        (req as Request & { rawBody?: Buffer }).rawBody = Buffer.from(buf);
+      },
+    }),
+  );
   app.use(express.urlencoded({ extended: false }));
 
   app.get("/api/health", (_req, res) => {
@@ -82,6 +136,9 @@ export async function startServer(
       sttMode: typeof stt.openStream === "function" ? "streaming" : "utterance",
       twilioConfigured: Boolean(twilioClient?.configured && config.twilioPhoneNumber),
       twilioNumber: config.twilioPhoneNumber || null,
+      telnyxConfigured: Boolean(telnyxClient?.configured && config.telnyxPhoneNumber),
+      transferMode: config.transferMode,
+      smsVia: smsSender?.name ?? "outbox_only",
       providers: {
         stt: { name: stt.name, model: stt.model },
         llm: { name: config.llmProvider, model: config.llmModel },
@@ -193,6 +250,7 @@ export async function startServer(
         from: config.twilioPhoneNumber,
         url: twimlUrl.toString(),
         statusCallback: `${baseUrl}/twilio/status`,
+        amdCallback: `${baseUrl}/twilio/amd`,
       });
       res.json({ ok: true, mode: "twilio", callSid: created.sid, status: created.status });
     } catch (error) {
@@ -220,8 +278,84 @@ export async function startServer(
     const appointmentLabel = typeof req.query.appointmentLabel === "string" ? req.query.appointmentLabel : undefined;
     const customGreeting = buildOutboundGreeting(config.clinicName, patientName, appointmentLabel);
     res.type("text/xml").send(
-      buildStreamTwiml({ wsUrl, callerNumber, callSid, direction: "outbound", customGreeting }),
+      buildStreamTwiml({
+        wsUrl,
+        callerNumber,
+        callSid,
+        direction: "outbound",
+        customGreeting,
+        amd: true,
+        patientName,
+        appointmentLabel,
+      }),
     );
+  });
+
+  // Async answering machine detection verdict for outbound calls.
+  app.post("/twilio/amd", (req, res) => {
+    if (!validateTwilioWebhook(req, res, config)) return;
+    const callSid = typeof req.body?.CallSid === "string" ? req.body.CallSid : "";
+    const answeredBy = typeof req.body?.AnsweredBy === "string" ? req.body.AnsweredBy : undefined;
+    logger.info("twilio amd result", {
+      answeredBy,
+      detectionMs: req.body?.MachineDetectionDuration,
+      liveSession: callRegistry.get(callSid) !== undefined,
+    });
+    callRegistry.get(callSid)?.onAnsweredBy(answeredBy);
+    res.status(204).end();
+  });
+
+  // Warm transfer: staff leg answered -> brief them and ask for a key press.
+  app.post("/twilio/transfer/whisper", (req, res) => {
+    if (!validateTwilioWebhook(req, res, config)) return;
+    const room = typeof req.query.room === "string" ? req.query.room : "";
+    res.type("text/xml").send(warmTransfer ? warmTransfer.whisperTwiml(room) : "<Response><Hangup/></Response>");
+  });
+
+  app.post("/twilio/transfer/accept", (req, res) => {
+    if (!validateTwilioWebhook(req, res, config)) return;
+    const room = typeof req.query.room === "string" ? req.query.room : "";
+    const digits = typeof req.body?.Digits === "string" ? req.body.Digits : undefined;
+    res.type("text/xml").send(warmTransfer ? warmTransfer.accept(room, digits) : "<Response><Hangup/></Response>");
+  });
+
+  app.post("/twilio/transfer/status", (req, res) => {
+    if (!validateTwilioWebhook(req, res, config)) return;
+    const room = typeof req.query.room === "string" ? req.query.room : "";
+    const callStatus = typeof req.body?.CallStatus === "string" ? req.body.CallStatus : undefined;
+    void warmTransfer?.onStaffStatus(room, callStatus);
+    res.status(204).end();
+  });
+
+  // Telnyx Call Control webhooks: answer inbound calls straight onto our media stream.
+  app.post("/telnyx/webhook", (req, res) => {
+    if (config.telnyxPublicKey) {
+      const valid = verifyTelnyxSignature({
+        publicKey: config.telnyxPublicKey,
+        rawBody: (req as Request & { rawBody?: Buffer }).rawBody ?? "",
+        signature: req.header("telnyx-signature-ed25519"),
+        timestamp: req.header("telnyx-timestamp"),
+      });
+      if (!valid) {
+        res.status(403).send("Invalid Telnyx signature");
+        return;
+      }
+    }
+    // Acknowledge fast; Telnyx retries slow webhooks.
+    res.status(200).end();
+
+    const event = parseTelnyxWebhook(req.body);
+    if (!event || !telnyxClient) return;
+    logger.info("telnyx webhook", { eventType: event.eventType, direction: event.direction });
+    if (event.eventType === "call.initiated" && event.direction === "incoming") {
+      const wsUrl = resolveBaseUrl(req, config).replace(/^http/i, "ws") + "/ws/telnyx";
+      void telnyxClient
+        .answerWithStream(event.callControlId, {
+          streamUrl: wsUrl,
+          clientState: encodeClientState({ callerNumber: event.from ?? "", direction: "inbound" }),
+        })
+        .catch((error) => logger.warn("telnyx answer failed", { error: String(error) }));
+    }
   });
 
   app.post("/twilio/status", (req, res) => {
@@ -255,6 +389,7 @@ export async function startServer(
   const phoneWss = new WebSocketServer({ noServer: true });
   const dashboardWss = new WebSocketServer({ noServer: true });
   const twilioWss = new WebSocketServer({ noServer: true });
+  const telnyxWss = new WebSocketServer({ noServer: true });
 
   phoneWss.on("connection", (socket, request) => {
     new PhoneSession(socket, { config, logger, stt, llm, tts, hub, tools, db });
@@ -263,19 +398,37 @@ export async function startServer(
 
   dashboardWss.on("connection", (socket) => hub.add(socket));
 
+  const sessionDeps = {
+    config,
+    logger,
+    stt,
+    llm,
+    tts,
+    hub,
+    tools,
+    db,
+    registry: callRegistry,
+    timing: overrides.carrierTiming,
+  };
+
   twilioWss.on("connection", (socket) => {
-    new TwilioMediaStreamSession(socket, {
-      config,
-      logger,
-      stt,
-      llm,
-      tts,
-      hub,
-      tools,
-      db,
-      twilioClient,
+    new CarrierMediaSession(socket, {
+      ...sessionDeps,
+      wire: twilioWire,
+      control: twilioControl,
+      callbackNumber: config.twilioPhoneNumber || undefined,
     });
     logger.info("twilio media stream connected");
+  });
+
+  telnyxWss.on("connection", (socket) => {
+    new CarrierMediaSession(socket, {
+      ...sessionDeps,
+      wire: telnyxWire,
+      control: telnyxControl,
+      callbackNumber: config.telnyxPhoneNumber || undefined,
+    });
+    logger.info("telnyx media stream connected");
   });
 
   httpServer.on("upgrade", (request, socket, head) => {
@@ -286,6 +439,8 @@ export async function startServer(
       dashboardWss.handleUpgrade(request, socket, head, (ws) => dashboardWss.emit("connection", ws, request));
     } else if (pathname === "/ws/twilio") {
       twilioWss.handleUpgrade(request, socket, head, (ws) => twilioWss.emit("connection", ws, request));
+    } else if (pathname === "/ws/telnyx") {
+      telnyxWss.handleUpgrade(request, socket, head, (ws) => telnyxWss.emit("connection", ws, request));
     } else {
       socket.destroy();
     }
@@ -318,9 +473,11 @@ export async function startServer(
       for (const client of phoneWss.clients) client.terminate();
       for (const client of dashboardWss.clients) client.terminate();
       for (const client of twilioWss.clients) client.terminate();
+      for (const client of telnyxWss.clients) client.terminate();
       phoneWss.close();
       dashboardWss.close();
       twilioWss.close();
+      telnyxWss.close();
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
       await db?.close();
     },

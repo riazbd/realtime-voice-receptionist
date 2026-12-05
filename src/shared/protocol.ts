@@ -227,7 +227,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export type DashboardEvent =
-  | { kind: "call_started"; callId: string; channel?: "browser" | "twilio"; at: string }
+  | { kind: "call_started"; callId: string; channel?: "browser" | "twilio" | "telnyx"; at: string }
   | {
       kind: "stt_result";
       callId: string;
