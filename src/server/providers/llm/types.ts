@@ -2,6 +2,11 @@ export interface LlmToolCall {
   id: string;
   type: "function";
   function: { name: string; arguments: string };
+  /**
+   * Provider data that must be sent back with the call. Gemini 3 puts a
+   * thought signature here and rejects the next round (HTTP 400) without it.
+   */
+  extra_content?: unknown;
 }
 
 export type LlmMessage =
@@ -27,6 +32,7 @@ export type LlmEvent =
       args: unknown;
       rawArguments: string;
       parseError?: string;
+      extraContent?: unknown;
     }
   | { type: "done"; finishReason: string | null };
 

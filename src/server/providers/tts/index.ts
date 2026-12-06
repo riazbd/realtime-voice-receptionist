@@ -1,5 +1,6 @@
 import type { TtsProvider } from "./types.js";
 import { DeepgramTts } from "./deepgram.js";
+import { DeepgramWsTts } from "./deepgram-ws.js";
 import { FallbackTts } from "./fallback.js";
 import { KokoroTts } from "./kokoro.js";
 import { PiperTts } from "./piper.js";
@@ -24,13 +25,18 @@ export function createTtsProvider(config: AppConfig, logger: Logger): TtsProvide
   if (config.ttsProvider === "deepgram") {
     logger.info("using Deepgram Aura-2 streaming TTS (with local sidecar fallback)", {
       model: config.deepgramTtsModel,
+      transport: config.deepgramTtsTransport,
       fallbackUrl: config.piperUrl,
     });
-    const deepgram = new DeepgramTts({
+    const http = new DeepgramTts({
       apiKey: config.deepgramApiKey,
       model: config.deepgramTtsModel,
       logger,
     });
+    const deepgram =
+      config.deepgramTtsTransport === "ws"
+        ? new DeepgramWsTts({ apiKey: config.deepgramApiKey, model: config.deepgramTtsModel, fallback: http, logger })
+        : http;
     return new FallbackTts(deepgram, localSidecar, logger);
   }
   logger.info("using local neural TTS sidecar", {

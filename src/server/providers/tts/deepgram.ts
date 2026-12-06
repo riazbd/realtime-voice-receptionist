@@ -17,9 +17,10 @@ export interface DeepgramTtsOptions {
 }
 
 /**
- * Deepgram Aura-2 streaming neural TTS.
- * Streams raw 24 kHz s16le PCM over chunked HTTPS with ~150-250 ms TTFB
- * and immediate AbortSignal cancellation on barge-in.
+ * Deepgram Aura-2 over HTTPS: one request per sentence, raw 24 kHz s16le PCM
+ * streamed back in chunks, cancelled through the AbortSignal on barge-in.
+ * Each request that needs a new connection pays TCP + TLS first (about 600 ms
+ * from our test network), so DeepgramWsTts is the default and this is its fallback.
  */
 export class DeepgramTts implements TtsProvider {
   readonly name = "deepgram-aura";

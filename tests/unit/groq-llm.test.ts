@@ -116,4 +116,66 @@ describe("GroqOssLlm", () => {
     expect(sleep).toHaveBeenCalledWith(1000, expect.anything());
     expect(calls).toBe(2);
   });
+
+  it("keeps Gemini's thought signature and sends it back on the next round", async () => {
+    const bodies: Array<Record<string, any>> = [];
+    const signature = { google: { thought_signature: "sig-abc" } };
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return sse([
+        `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: "call_1", extra_content: signature, function: { name: "check_availability", arguments: "{}" } }] } }] })}\n\n`,
+        "data: [DONE]\n\n",
+      ]);
+    }) as unknown as typeof fetch;
+    const llm = new GroqOssLlm({ providerName: "gemini", apiKey: "k", fetchImpl: fetchMock });
+
+    const events = await collect(llm.stream(request()));
+    const call = events.find((e) => e.type === "tool_call");
+    expect(call).toMatchObject({ type: "tool_call", extraContent: signature });
+
+    // The agent echoes the call back (as conversation-agent does) and Gemini must see the signature.
+    await collect(
+      llm.stream(
+        request({
+          messages: [
+            { role: "user", content: "Friday?" },
+            { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: { name: "check_availability", arguments: "{}" }, extra_content: signature }] },
+            { role: "assistant", content: null, tool_calls: [{ id: "call_2", type: "function", function: { name: "check_availability", arguments: "{}" } }] },
+          ],
+        }),
+      ),
+    );
+    const sent = bodies[1]!.messages;
+    expect(sent[1].tool_calls[0].extra_content).toEqual(signature);
+    // A call another model made (after a failover) gets Google's documented placeholder.
+    expect(sent[2].tool_calls[0].extra_content).toEqual({ google: { thought_signature: "skip_thought_signature_validator" } });
+  });
+
+  it("never sends Gemini's extra_content to other providers", async () => {
+    let body: Record<string, any> = {};
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      body = JSON.parse(String(init?.body));
+      return sse(["data: [DONE]\n\n"]);
+    }) as unknown as typeof fetch;
+    const llm = new GroqOssLlm({ providerName: "groq", apiKey: "k", fetchImpl: fetchMock });
+    await collect(
+      llm.stream(
+        request({
+          messages: [
+            { role: "assistant", content: null, tool_calls: [{ id: "c", type: "function", function: { name: "x", arguments: "{}" }, extra_content: { google: {} } }] },
+          ],
+        }),
+      ),
+    );
+    expect(body.messages[0].tool_calls[0]).not.toHaveProperty("extra_content");
+  });
+
+  it("fails at once on a 429 when retries are off (a fallback LLM will answer instead)", async () => {
+    const fetchMock = vi.fn(async () => new Response("slow down", { status: 429, headers: { "retry-after": "2" } })) as unknown as typeof fetch;
+    const sleep = vi.fn(async () => {});
+    const llm = new GroqOssLlm({ providerName: "groq", apiKey: "k", fetchImpl: fetchMock, sleep, rateLimitRetries: 0 });
+    await expect(collect(llm.stream(request()))).rejects.toMatchObject({ code: "rate_limited" });
+    expect(sleep).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });

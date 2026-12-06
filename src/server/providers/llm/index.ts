@@ -1,7 +1,8 @@
 import type { LlmProvider } from "./types.js";
+import { FallbackLlm } from "./fallback.js";
 import { GroqOssLlm } from "./groq-oss.js";
 import { ScriptedLlm } from "./scripted.js";
-import type { AppConfig } from "../../config.js";
+import type { AppConfig, LlmProviderName } from "../../config.js";
 import type { Logger } from "../../logger.js";
 
 export function createLlmProvider(config: AppConfig, logger: Logger): LlmProvider {
@@ -9,43 +10,49 @@ export function createLlmProvider(config: AppConfig, logger: Logger): LlmProvide
     logger.info("using scripted LLM (deterministic, no network)");
     return new ScriptedLlm();
   }
-  if (config.llmProvider === "openai") {
-    logger.info("using OpenAI LLM", { model: config.openaiModel, maxTokens: config.llmMaxTokens });
+  const fallback = config.llmFallback;
+  // With a fallback, a 429 switches providers at once instead of retrying in silence.
+  const primary = createNetworkLlm(config.llmProvider, config, logger, fallback ? 0 : 2);
+  if (!fallback) {
+    logger.info("using LLM", { provider: primary.name, maxTokens: config.llmMaxTokens });
+    return primary;
+  }
+  const secondary = createNetworkLlm(fallback, config, logger, 1);
+  logger.info("using LLM with failover", { primary: primary.name, fallback: secondary.name });
+  return new FallbackLlm(primary, secondary, { logger });
+}
+
+function createNetworkLlm(
+  provider: Exclude<LlmProviderName, "scripted">,
+  config: AppConfig,
+  logger: Logger,
+  rateLimitRetries: number,
+): GroqOssLlm {
+  const common = { maxTokens: config.llmMaxTokens, rateLimitRetries, logger };
+  if (provider === "openai") {
     return new GroqOssLlm({
+      ...common,
       providerName: "openai",
       apiKey: config.openaiApiKey,
       baseUrl: config.openaiBaseUrl,
       model: config.openaiModel,
-      maxTokens: config.llmMaxTokens,
-      logger,
     });
   }
-  if (config.llmProvider === "gemini") {
-    logger.info("using Gemini Flash LLM", {
-      model: config.geminiModel,
-      maxTokens: config.llmMaxTokens,
-    });
+  if (provider === "gemini") {
     return new GroqOssLlm({
+      ...common,
       providerName: "gemini",
       apiKey: config.geminiApiKey,
       baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
       model: config.geminiModel,
-      maxTokens: config.llmMaxTokens,
-      logger,
     });
   }
-  logger.info("using Groq LLM", {
-    model: config.llmModel,
-    maxTokens: config.llmMaxTokens,
-    reasoningEffort: config.llmReasoningEffort,
-  });
   return new GroqOssLlm({
+    ...common,
     providerName: "groq",
     apiKey: config.groqApiKey,
     baseUrl: config.groqBaseUrl,
     model: config.llmModel,
-    maxTokens: config.llmMaxTokens,
     reasoningEffort: config.llmReasoningEffort,
-    logger,
   });
 }

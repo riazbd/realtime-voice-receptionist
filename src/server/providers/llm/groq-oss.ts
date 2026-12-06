@@ -10,6 +10,11 @@ export interface GroqOssOptions {
   model?: string;
   maxTokens?: number;
   reasoningEffort?: "low" | "medium" | "high";
+  /**
+   * Retries after a 429 (each honours retry-after, up to 15 s). Default 2. Set 0 when a
+   * fallback LLM exists: switching providers is faster than a caller sitting in silence.
+   */
+  rateLimitRetries?: number;
   fetchImpl?: typeof fetch;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   logger?: Logger;
@@ -19,6 +24,7 @@ interface PartialToolCall {
   id?: string;
   name?: string;
   arguments: string;
+  extraContent?: unknown;
 }
 
 /**
@@ -35,6 +41,7 @@ export class GroqOssLlm implements LlmProvider {
   readonly model: string;
   private readonly maxTokens: number;
   private readonly reasoningEffort?: "low" | "medium" | "high";
+  private readonly rateLimitRetries: number;
   private readonly fetchImpl: typeof fetch;
   private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   private readonly logger?: Logger;
@@ -46,6 +53,7 @@ export class GroqOssLlm implements LlmProvider {
     this.model = options.model ?? "llama-3.3-70b-versatile";
     this.maxTokens = options.maxTokens ?? 220;
     this.reasoningEffort = options.reasoningEffort ?? "low";
+    this.rateLimitRetries = options.rateLimitRetries ?? 2;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.sleep = options.sleep ?? abortableSleep;
     this.logger = options.logger;
@@ -71,12 +79,13 @@ export class GroqOssLlm implements LlmProvider {
         });
       } catch (error) {
         if (isAbortError(error) || request.signal.aborted) throw abortError();
-        throw new LlmError(`Groq LLM network error: ${describe(error)}`, "upstream", undefined, true);
+        throw new LlmError(`${this.name} LLM network error: ${describe(error)}`, "upstream", undefined, true);
       }
 
       if (response.status === 429) {
         const waitMs = retryAfterMs(response.headers);
-        this.logger?.warn("groq llm rate limited", {
+        this.logger?.warn("llm rate limited", {
+          provider: this.name,
           waitMs,
           attempt,
           remainingRequests: response.headers.get("x-ratelimit-remaining-requests"),
@@ -85,12 +94,12 @@ export class GroqOssLlm implements LlmProvider {
         // The free tier is 8K tokens/minute. A retry after the advertised
         // window usually succeeds; two retries cover a turn that straddles the
         // minute boundary. Beyond that, fail gracefully instead of hanging.
-        if (attempt < 2 && waitMs <= 15_000) {
+        if (attempt < this.rateLimitRetries && waitMs <= 15_000) {
           await this.sleep(waitMs, request.signal);
           attempt += 1;
           continue;
         }
-        throw new LlmError("Groq LLM rate limit exceeded", "rate_limited", 429, true);
+        throw new LlmError(`${this.name} LLM rate limit exceeded`, "rate_limited", 429, true);
       }
 
       if (!response.ok) {
@@ -101,7 +110,7 @@ export class GroqOssLlm implements LlmProvider {
             : response.status === 400 || response.status === 422
               ? "bad_request"
               : "upstream";
-        throw new LlmError(`Groq LLM HTTP ${response.status}: ${text.slice(0, 400)}`, code, response.status);
+        throw new LlmError(`${this.name} LLM HTTP ${response.status}: ${text.slice(0, 400)}`, code, response.status);
       }
 
       const remaining = response.headers.get("x-ratelimit-remaining-tokens");
@@ -115,7 +124,7 @@ export class GroqOssLlm implements LlmProvider {
   private buildBody(request: LlmStreamRequest): Record<string, unknown> {
     const body: Record<string, unknown> = {
       model: this.model,
-      messages: request.messages.map(toWireMessage),
+      messages: request.messages.map((m) => toWireMessage(m, this.name === "gemini")),
       stream: true,
       max_completion_tokens: request.maxTokens ?? this.maxTokens,
     };
@@ -130,7 +139,7 @@ export class GroqOssLlm implements LlmProvider {
   }
 
   private async *consume(response: Response, signal: AbortSignal): AsyncIterable<LlmEvent> {
-    if (!response.body) throw new LlmError("Groq LLM returned an empty stream", "upstream");
+    if (!response.body) throw new LlmError(`${this.name} LLM returned an empty stream`, "upstream");
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     const toolCalls = new Map<number, PartialToolCall>();
@@ -166,6 +175,7 @@ export class GroqOssLlm implements LlmProvider {
                   index?: number;
                   id?: string;
                   function?: { name?: string; arguments?: string };
+                  extra_content?: unknown;
                 }>;
               };
               finish_reason?: string | null;
@@ -191,6 +201,7 @@ export class GroqOssLlm implements LlmProvider {
               if (part.id) current.id = part.id;
               if (part.function?.name) current.name = (current.name ?? "") + part.function.name;
               if (part.function?.arguments) current.arguments += part.function.arguments;
+              if (part.extra_content !== undefined) current.extraContent = part.extra_content;
               toolCalls.set(index, current);
             }
           }
@@ -199,7 +210,7 @@ export class GroqOssLlm implements LlmProvider {
       }
     } catch (error) {
       if (isAbortError(error) || signal.aborted) throw abortError();
-      throw new LlmError(`Groq LLM stream failed: ${describe(error)}`, "upstream");
+      throw new LlmError(`${this.name} LLM stream failed: ${describe(error)}`, "upstream");
     } finally {
       try {
         await reader.cancel();
@@ -228,6 +239,7 @@ export class GroqOssLlm implements LlmProvider {
         args,
         rawArguments: call.arguments,
         parseError,
+        ...(call.extraContent !== undefined ? { extraContent: call.extraContent } : {}),
       };
     }
 
@@ -235,12 +247,22 @@ export class GroqOssLlm implements LlmProvider {
   }
 }
 
-function toWireMessage(message: LlmMessage): Record<string, unknown> {
+/**
+ * Gemini 3 needs each earlier function call's thought signature back. A call made by
+ * another model (after a failover) has none, so it gets the placeholder Google
+ * documents for injected calls. Other providers never see Gemini's extra_content.
+ */
+const FOREIGN_CALL_SIGNATURE = { google: { thought_signature: "skip_thought_signature_validator" } };
+
+function toWireMessage(message: LlmMessage, gemini: boolean): Record<string, unknown> {
   if (message.role === "assistant") {
+    const toolCalls = message.tool_calls?.map(({ extra_content, ...call }) =>
+      gemini ? { ...call, extra_content: extra_content ?? FOREIGN_CALL_SIGNATURE } : call,
+    );
     return {
       role: "assistant",
       content: message.content ?? "",
-      ...(message.tool_calls?.length ? { tool_calls: message.tool_calls } : {}),
+      ...(toolCalls?.length ? { tool_calls: toolCalls } : {}),
     };
   }
   return message;

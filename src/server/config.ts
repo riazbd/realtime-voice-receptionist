@@ -15,10 +15,14 @@ export interface AppConfig {
   clinicTz: string;
   sttProvider: SttProviderName;
   llmProvider: LlmProviderName;
+  /** Second LLM used when the first fails before speaking (rate limit, outage). null = none. */
+  llmFallback: Exclude<LlmProviderName, "scripted"> | null;
   ttsProvider: TtsProviderName;
   deepgramApiKey: string;
   deepgramSttModel: string;
   deepgramTtsModel: string;
+  /** ws: pooled streaming WebSocket (default, no per-sentence handshake); http: one HTTPS request per sentence. */
+  deepgramTtsTransport: "ws" | "http";
   groqApiKey: string;
   groqBaseUrl: string;
   sttModel: string;
@@ -72,6 +76,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 
   const sttProvider = enumValue(env.STT_PROVIDER, ["deepgram", "groq", "mock"], "STT_PROVIDER", defaultStt);
   const llmProvider = enumValue(env.LLM_PROVIDER, ["groq", "gemini", "openai", "scripted"], "LLM_PROVIDER", defaultLlm);
+  const llmFallback = resolveLlmFallback(env.LLM_FALLBACK, llmProvider, { groqApiKey, geminiApiKey, openaiApiKey });
   const ttsProvider = enumValue(env.TTS_PROVIDER, ["deepgram", "kokoro", "piper", "silent"], "TTS_PROVIDER", defaultTts);
   const localTtsBackend = enumValue(env.LOCAL_TTS_BACKEND, ["kokoro", "piper"], "LOCAL_TTS_BACKEND", "kokoro");
   const logLevel = enumValue(env.LOG_LEVEL, LOG_LEVELS, "LOG_LEVEL", "info");
@@ -126,16 +131,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     clinicTz: env.CLINIC_TZ?.trim() || "America/New_York",
     sttProvider,
     llmProvider,
+    llmFallback,
     ttsProvider,
     deepgramApiKey,
     deepgramSttModel: env.DEEPGRAM_STT_MODEL?.trim() || "nova-3",
     deepgramTtsModel: env.DEEPGRAM_TTS_MODEL?.trim() || "aura-2-thalia-en",
+    deepgramTtsTransport: enumValue(env.DEEPGRAM_TTS_TRANSPORT, ["ws", "http"] as const, "DEEPGRAM_TTS_TRANSPORT", "ws"),
     groqApiKey,
     groqBaseUrl: (env.GROQ_BASE_URL?.trim() || "https://api.groq.com/openai/v1").replace(/\/$/, ""),
     sttModel: env.STT_MODEL?.trim() || "whisper-large-v3",
     llmModel: env.LLM_MODEL?.trim() || "openai/gpt-oss-120b",
     geminiApiKey,
-    geminiModel: env.GEMINI_MODEL?.trim() || "gemini-2.5-flash",
+    geminiModel: env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite",
     openaiApiKey,
     openaiBaseUrl: (env.OPENAI_BASE_URL?.trim() || "https://api.openai.com/v1").replace(/\/$/, ""),
     openaiModel: env.OPENAI_MODEL?.trim() || "gpt-4.1-mini",
@@ -164,6 +171,28 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     telnyxPhoneNumber: env.TELNYX_PHONE_NUMBER?.trim() || "",
     telnyxTransferNumber: env.TELNYX_TRANSFER_NUMBER?.trim() || env.TWILIO_TRANSFER_NUMBER?.trim() || "",
   };
+}
+
+/**
+ * LLM_FALLBACK: none | groq | gemini | openai. Unset means "auto": the first other
+ * provider that has a key (Gemini, then Groq, then OpenAI). The scripted test LLM never
+ * gets a fallback.
+ */
+function resolveLlmFallback(
+  raw: string | undefined,
+  primary: LlmProviderName,
+  keys: { groqApiKey: string; geminiApiKey: string; openaiApiKey: string },
+): AppConfig["llmFallback"] {
+  const hasKey = { groq: !!keys.groqApiKey, gemini: !!keys.geminiApiKey, openai: !!keys.openaiApiKey };
+  const value = raw?.trim().toLowerCase();
+  if (value === "none") return null;
+  if (value) {
+    const chosen = enumValue(value, ["groq", "gemini", "openai"] as const, "LLM_FALLBACK", "gemini");
+    if (!hasKey[chosen]) throw new Error(`LLM_FALLBACK=${chosen} needs ${chosen.toUpperCase()}_API_KEY`);
+    return chosen === primary ? null : chosen;
+  }
+  if (primary === "scripted") return null;
+  return (["gemini", "groq", "openai"] as const).find((p) => p !== primary && hasKey[p]) ?? null;
 }
 
 export function voiceModelPath(config: AppConfig): string {

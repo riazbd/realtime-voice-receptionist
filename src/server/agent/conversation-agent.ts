@@ -362,6 +362,7 @@ export class ConversationAgent {
           id: call.id,
           type: "function",
           function: { name: call.name, arguments: call.rawArguments ?? JSON.stringify(call.args ?? {}) },
+          ...(call.extraContent !== undefined ? { extra_content: call.extraContent } : {}),
         }));
         messages.push({ role: "assistant", content: null, tool_calls: assistantToolCalls });
 

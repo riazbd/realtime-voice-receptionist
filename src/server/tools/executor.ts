@@ -4,6 +4,8 @@ export interface ToolCall {
   args: unknown;
   rawArguments?: string;
   parseError?: string;
+  /** Opaque provider data echoed back with the call (Gemini's thought signature). */
+  extraContent?: unknown;
 }
 
 export interface ToolContext {

@@ -45,6 +45,24 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ STT_PROVIDER: "mock", TRANSFER_MODE: "lukewarm" })).toThrow(/TRANSFER_MODE/);
   });
 
+  it("picks an LLM fallback from whichever other key exists, unless told not to", () => {
+    const both = loadConfig({ STT_PROVIDER: "mock", GROQ_API_KEY: "g", GEMINI_API_KEY: "m" });
+    expect(both.llmProvider).toBe("groq");
+    expect(both.llmFallback).toBe("gemini");
+    expect(both.geminiModel).toBe("gemini-3.5-flash-lite");
+    expect(loadConfig({ STT_PROVIDER: "mock", GROQ_API_KEY: "g" }).llmFallback).toBeNull();
+    expect(loadConfig({ STT_PROVIDER: "mock", GROQ_API_KEY: "g", GEMINI_API_KEY: "m", LLM_FALLBACK: "none" }).llmFallback).toBeNull();
+    expect(loadConfig({ STT_PROVIDER: "mock", LLM_PROVIDER: "gemini", GROQ_API_KEY: "g", GEMINI_API_KEY: "m" }).llmFallback).toBe("groq");
+    expect(loadConfig({ STT_PROVIDER: "mock", LLM_PROVIDER: "scripted", GEMINI_API_KEY: "m" }).llmFallback).toBeNull();
+    expect(() => loadConfig({ STT_PROVIDER: "mock", GROQ_API_KEY: "g", LLM_FALLBACK: "openai" })).toThrow(/OPENAI_API_KEY/);
+  });
+
+  it("uses the pooled WebSocket for Deepgram TTS unless HTTP is asked for", () => {
+    expect(loadConfig({ DEEPGRAM_API_KEY: "dg" }).deepgramTtsTransport).toBe("ws");
+    expect(loadConfig({ DEEPGRAM_API_KEY: "dg", DEEPGRAM_TTS_TRANSPORT: "http" }).deepgramTtsTransport).toBe("http");
+    expect(() => loadConfig({ DEEPGRAM_API_KEY: "dg", DEEPGRAM_TTS_TRANSPORT: "grpc" })).toThrow(/DEEPGRAM_TTS_TRANSPORT/);
+  });
+
   it("strips accidental quotes from keys", () => {
     const config = loadConfig({
       STT_PROVIDER: "deepgram",

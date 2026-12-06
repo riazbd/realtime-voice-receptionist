@@ -147,9 +147,16 @@ export async function startServer(
       smsVia: smsSender?.name ?? "outbox_only",
       providers: {
         stt: { name: stt.name, model: stt.model },
-        llm: { name: config.llmProvider, model: config.llmModel },
+        llm: {
+          name: config.llmProvider,
+          model: llmModelFor(config, config.llmProvider),
+          ...(config.llmFallback
+            ? { fallback: { name: config.llmFallback, model: llmModelFor(config, config.llmFallback) } }
+            : {}),
+        },
         tts: {
           name: config.ttsProvider,
+          ...(config.ttsProvider === "deepgram" ? { transport: config.deepgramTtsTransport } : {}),
           model:
             config.ttsProvider === "deepgram"
               ? config.deepgramTtsModel
@@ -529,3 +536,10 @@ export function configFromEnv(): AppConfig {
 }
 
 export const serverRoot = path.dirname(fileURLToPath(import.meta.url));
+
+function llmModelFor(config: AppConfig, provider: AppConfig["llmProvider"]): string {
+  if (provider === "gemini") return config.geminiModel;
+  if (provider === "openai") return config.openaiModel;
+  if (provider === "scripted") return "scripted";
+  return config.llmModel;
+}
