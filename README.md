@@ -4,7 +4,7 @@ Riley answers the phone for a dental clinic (the fictional "Riverside Dental"). 
 
 There is no voice platform underneath. The pipeline, turn-taking, telephony bridge and tool layer are all written here in **Node.js + TypeScript**: streaming speech-to-text → LLM with tool calling → streaming text-to-speech. It runs over **Twilio** or **Telnyx** media streams, or in the browser through the web app below.
 
-- **Answers in about 0.6 s** from the end of the caller's speech to the first audio (P50, server-side, streaming Deepgram + Groq). [Measured, with raw data](docs/latency/README.md).
+- **Starts speaking 0.6 s after the caller's turn ends** (P50, server-side, streaming Deepgram + Groq). That's 1.4 s from the caller's last word, counting the wait to be sure they've finished. [Measured, with raw data](docs/latency/README.md).
 - **213 automated tests**: unit tests, plus integration tests against real PostgreSQL and real WebSockets. `npm test`
 - **End-to-end check in real Chrome**: a spoken call through a fake microphone, and a full typed booking. `node scripts/ui-check.mjs`
 
