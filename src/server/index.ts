@@ -16,8 +16,7 @@ async function main(): Promise<void> {
   console.log("");
   console.log("  Dental receptionist is running");
   console.log(`  Backend:          ${app.url}`);
-  console.log("  Phone simulator:  http://localhost:5173   (npm run dev)");
-  console.log("  Dashboard:        http://localhost:5173/dashboard.html");
+  console.log("  Call Riley:       http://localhost:5173   (npm run dev)");
   console.log(`  STT:              ${app.stt.name} / ${app.stt.model}`);
   console.log("");
 

@@ -286,6 +286,51 @@ export function detectClockTime(raw: string | undefined): ClockTime | null {
   return null;
 }
 
+/** Every clock time in a sentence, in order ("9:00 AM, 9:30 AM, or 10 AM" gives three). */
+export function detectClockTimes(raw: string | undefined): ClockTime[] {
+  if (!raw) return [];
+  const out: ClockTime[] = [];
+  const re = /\b(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)|\b(\d{1,2}):(\d{2})\b/gi;
+  for (const m of raw.matchAll(re)) {
+    const time = detectClockTime(m[0]);
+    if (time) out.push(time);
+  }
+  return out;
+}
+
+/**
+ * "The first one", "the second time", "the last one", "the earliest": which of
+ * the offered times the caller means. Index into the list, or "last".
+ * Needs "the/that" before or "one/slot/time/option" after, so "my first visit"
+ * doesn't count.
+ */
+export function detectOrdinal(raw: string | undefined): number | "last" | null {
+  if (!raw) return null;
+  const text = raw.toLowerCase();
+  const m = text.match(
+    /\b(?:(?:the|that)\s+(first|second|third|1st|2nd|3rd|last|earliest|latest|middle)\b|(first|second|third|1st|2nd|3rd|last|earliest|latest|middle)\s+(?:one|slot|time|option|opening)\b)/,
+  );
+  const word = m?.[1] ?? m?.[2];
+  switch (word) {
+    case "first":
+    case "1st":
+    case "earliest":
+      return 0;
+    case "second":
+    case "2nd":
+    case "middle":
+      return 1;
+    case "third":
+    case "3rd":
+      return 2;
+    case "last":
+    case "latest":
+      return "last";
+    default:
+      return null;
+  }
+}
+
 /** Detect a caller's time-of-day preference from their words. */
 export function detectTimeOfDay(raw: string | undefined): TimeOfDay | null {
   if (!raw) return null;

@@ -72,7 +72,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 
   const defaultStt: SttProviderName = deepgramApiKey ? "deepgram" : "groq";
   const defaultLlm: LlmProviderName = !groqApiKey && geminiApiKey ? "gemini" : "groq";
-  const defaultTts: TtsProviderName = deepgramApiKey ? "deepgram" : "kokoro";
+  // Piper is the local default: Kokoro sounds nicer but is too slow on a laptop CPU (docs/latency).
+  const defaultTts: TtsProviderName = deepgramApiKey ? "deepgram" : "piper";
 
   const sttProvider = enumValue(env.STT_PROVIDER, ["deepgram", "groq", "mock"], "STT_PROVIDER", defaultStt);
   const llmProvider = enumValue(env.LLM_PROVIDER, ["groq", "gemini", "openai", "scripted"], "LLM_PROVIDER", defaultLlm);

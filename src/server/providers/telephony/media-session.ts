@@ -265,6 +265,7 @@ export class CarrierMediaSession implements PhoneChannel {
           ok: evt.ok,
           ms: evt.ms,
           summary: evt.summary,
+          label: evt.label,
           at: evt.at,
         });
         if (evt.ok && ["book_appointment", "reschedule", "take_message", "send_sms"].includes(evt.tool)) {

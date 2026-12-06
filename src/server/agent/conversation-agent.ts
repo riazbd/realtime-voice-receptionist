@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { describeActivity } from "./activity.js";
 import type { AppConfig } from "../config.js";
 import type { Logger } from "../logger.js";
 import type { LlmMessage, LlmProvider, LlmToolCall } from "../providers/llm/types.js";
@@ -34,6 +35,8 @@ export interface ToolEventNotice {
   args: unknown;
   ok: boolean;
   summary: string;
+  /** Plain-English line for people watching the call (see activity.ts). */
+  label: string;
   ms: number;
   at: string;
 }
@@ -202,6 +205,7 @@ export class ConversationAgent {
       args,
       ok: result.ok,
       summary: summarizeResult(result),
+      label: describeActivity("book_appointment", args, result),
       ms: Math.round(performance.now() - started),
       at: new Date().toISOString(),
     };
@@ -214,7 +218,10 @@ export class ConversationAgent {
       this.bookingCompleted = true;
       return safeToolReply({ name: "book_appointment", ok: true, data }, this.deps.config.clinicTz);
     }
-    return "I'm sorry, that time was just taken. What other day works for you?";
+    if (result.error === "slot_unavailable") return "I'm sorry, that time was just taken. What other day works for you?";
+    // Anything else (expired confirmation, changed details): the outcome is in
+    // the history note, so let the model sort it out with the caller.
+    return null;
   }
 
   async respond(transcript: string, options: TurnOptions): Promise<{ timings: TurnTimings; toolCalls: number } | null> {
@@ -402,6 +409,7 @@ export class ConversationAgent {
             args: call.args,
             ok: result.ok,
             summary,
+            label: describeActivity(call.name, call.args, result),
             ms: toolMs,
             at: new Date().toISOString(),
           };
@@ -463,6 +471,7 @@ export class ConversationAgent {
       this.interruptedUtteranceId = null;
     } else if (spoken.trim()) {
       this.deps.history.appendAssistant(fillerText ? `${fillerText} ${spoken.trim()}` : spoken.trim());
+      this.deps.guardrails.noteAssistant(spoken);
     }
 
     const timings = {
@@ -546,6 +555,7 @@ export class ConversationAgent {
 
     if (heard.trim()) {
       this.deps.history.appendAssistant(heard.trim());
+      this.deps.guardrails.noteAssistant(heard);
     }
 
     const generated = sentences.map((s) => s.text).join(" ").trim();
@@ -590,6 +600,7 @@ export class ConversationAgent {
       this.interruptedUtteranceId = null;
     } else {
       this.deps.history.appendAssistant(text);
+      this.deps.guardrails.noteAssistant(text);
     }
 
     const timings = {
@@ -650,6 +661,7 @@ export class ConversationAgent {
               type: "tts_start",
               utteranceId,
               sentenceId,
+              text,
               sampleRate,
               channels: 1,
               encoding: "s16le",

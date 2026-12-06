@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detectClockTime, detectTimeOfDay, resolveDateHint, upcomingDates } from "../../src/server/domain/dates";
+import { detectClockTime, detectClockTimes, detectOrdinal, detectTimeOfDay, resolveDateHint, upcomingDates } from "../../src/server/domain/dates";
 
 const TZ = "America/New_York";
 // Friday, December 4, 2026, 10:00 a.m. in New York.
@@ -100,3 +100,25 @@ describe("upcomingDates", () => {
     expect(days[2]).toMatchObject({ key: "2026-12-06", closed: true, relative: null });
   });
 });
+
+describe("which offered time the caller means", () => {
+  it("finds every time Riley listed, in order", () => {
+    expect(detectClockTimes("We have 9:00 AM, 9:30 AM, and 10 a.m. on Friday; or 14:15.")).toEqual([
+      { hour: 9, minute: 0 },
+      { hour: 9, minute: 30 },
+      { hour: 10, minute: 0 },
+      { hour: 14, minute: 15 },
+    ]);
+    expect(detectClockTimes("Nothing then.")).toEqual([]);
+  });
+
+  it("understands first / second / last, but not 'my first visit'", () => {
+    expect(detectOrdinal("The first one works.")).toBe(0);
+    expect(detectOrdinal("I'll take the earliest")).toBe(0);
+    expect(detectOrdinal("second option please")).toBe(1);
+    expect(detectOrdinal("Let's do the last one")).toBe("last");
+    expect(detectOrdinal("This is my first visit")).toBeNull();
+    expect(detectOrdinal("yes")).toBeNull();
+  });
+});
+

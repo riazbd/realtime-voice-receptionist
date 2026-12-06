@@ -7,6 +7,8 @@ import { beginBooking, completeBooking, type BookingOutcome } from "../../src/se
 import { beginReschedule, completeReschedule, type RescheduleOutcome } from "../../src/server/domain/reschedule";
 import { getAvailability } from "../../src/server/domain/slots";
 import { addDays, zonedTimeToUtc } from "../../src/server/domain/time";
+import { ToolRegistry } from "../../src/server/tools/registry";
+import { randomUUID } from "node:crypto";
 
 const URL = process.env.DATABASE_URL ?? "postgres://reception:reception@localhost:5433/reception";
 let db: Database;
@@ -303,5 +305,81 @@ describe("booking tools against real PostgreSQL", () => {
     expect(result.status).toBe("slot_unavailable");
     const unavailable = result as { status: "slot_unavailable"; alternatives: string[] };
     expect(unavailable.alternatives.length).toBeGreaterThan(0);
+  });
+
+  it("books 'the second one' as the second time Riley read out, not the second row in the database", async () => {
+    const tools = new ToolRegistry(db, { ...cfg, clinicTz: "America/New_York" } as AppConfig, createLogger("error", "tools-test"));
+    const callId = randomUUID();
+    await db.query("INSERT INTO calls (id, caller_number) VALUES ($1, $2)", [callId, "+15550100100"]);
+    const guardrails = new Guardrails();
+    const ctx = (toolCallId: string) => ({ callId, turnId: null, toolCallId, guardrails, callerNumber: undefined });
+
+    guardrails.noteUser("Do you have anything Friday afternoon?");
+    const avail = await tools.execute({ id: "a", name: "check_availability", args: { when: "Friday afternoon" } }, ctx("a"));
+    const slots = (avail.data as { slots: Array<{ startsAt: string; label: string }> }).slots;
+    expect(slots.length).toBeGreaterThan(3);
+
+    // Riley lists three times, deliberately not in database order.
+    const fmt = (iso: string) => new Date(iso).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+    const offered = [slots[2]!, slots[0]!, slots[3]!];
+    guardrails.noteAssistant(`We have ${fmt(offered[0]!.startsAt)}, ${fmt(offered[1]!.startsAt)} or ${fmt(offered[2]!.startsAt)}. Which works?`);
+
+    guardrails.noteUser("The second one works. I'm Pat Lee, 555 010 0177.");
+    const begin = await tools.execute(
+      // The model's own startsAt is wrong (a time it was never offered); the server must not trust it.
+      { id: "b", name: "book_appointment", args: { patientName: "Pat Lee", phone: "+15550100177", reason: "cleaning", startsAt: "2031-01-01T09:00:00Z" } },
+      ctx("b"),
+    );
+    expect(begin.ok).toBe(true);
+    const timeOf = (label: string) => label.split(" at ")[1]!.split(" with ")[0]!;
+    expect(String((begin.data as { readback: string }).readback)).toContain(timeOf(offered[1]!.label));
+
+    guardrails.noteUser("the last one instead");
+    const last = await tools.execute(
+      { id: "c", name: "book_appointment", args: { patientName: "Pat Lee", phone: "+15550100177", reason: "cleaning" } },
+      ctx("c"),
+    );
+    expect(String((last.data as { readback: string }).readback)).toContain(timeOf(offered[2]!.label));
+
+    // "Yes" says nothing about which time, and the model's confirm call repeats
+    // its bad timestamp. The booking must be the time that was read back.
+    guardrails.noteAssistant(`Pat Lee, ${(last.data as { readback: string }).readback}. Is that right?`);
+    guardrails.noteUser("Yes, that's right.");
+    const token = (last.data as { token: string }).token;
+    const done = await tools.execute(
+      {
+        id: "d",
+        name: "book_appointment",
+        args: { patientName: "Pat Lee", phone: "+15550100177", reason: "cleaning", startsAt: "2031-01-01T09:00:00Z", confirmationToken: token },
+      },
+      ctx("d"),
+    );
+    expect(done.ok).toBe(true);
+    expect((done.data as { booked: boolean }).booked).toBe(true);
+    const row = await db.query<{ starts_at: Date }>("SELECT starts_at FROM appointments WHERE id = $1", [
+      (done.data as { appointmentId: string }).appointmentId,
+    ]);
+    expect(row.rows[0]!.starts_at.toISOString()).toBe(new Date(offered[2]!.startsAt).toISOString());
+    await db.query("DELETE FROM appointments WHERE id = $1", [(done.data as { appointmentId: string }).appointmentId]);
+    await db.query("DELETE FROM calls WHERE id = $1", [callId]);
+  });
+
+  it("reads a model timestamp without an offset as clinic time", async () => {
+    const tools = new ToolRegistry(db, cfg, createLogger("error", "tools-test"));
+    const callId = randomUUID();
+    await db.query("INSERT INTO calls (id, caller_number) VALUES ($1, $2)", [callId, "+15550100100"]);
+    const guardrails = new Guardrails();
+    const ctx = { callId, turnId: null, toolCallId: "x", guardrails, callerNumber: undefined };
+    guardrails.noteUser("Anything Friday?");
+    const avail = await tools.execute({ id: "a", name: "check_availability", args: { when: "Friday" } }, ctx);
+    const slot = (avail.data as { slots: Array<{ startsAt: string }> }).slots[1]!;
+    const wall = new Date(slot.startsAt).toLocaleString("sv-SE", { timeZone: "America/New_York" }).replace(" ", "T");
+    guardrails.noteUser("Sounds good, I'm Pat Lee, 555 010 0177.");
+    const begin = await tools.execute(
+      { id: "b", name: "book_appointment", args: { patientName: "Pat Lee", phone: "+15550100177", reason: "cleaning", startsAt: wall } },
+      { ...ctx, toolCallId: "b" },
+    );
+    expect(begin.ok).toBe(true);
+    await db.query("DELETE FROM calls WHERE id = $1", [callId]);
   });
 });

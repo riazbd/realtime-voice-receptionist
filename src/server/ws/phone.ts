@@ -171,6 +171,7 @@ export class PhoneSession {
           ok: evt.ok,
           ms: evt.ms,
           summary: evt.summary,
+          label: evt.label,
           at: evt.at,
         });
         if (evt.ok && CLINIC_MUTATING_TOOLS.has(evt.tool)) {

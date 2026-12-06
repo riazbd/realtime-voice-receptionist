@@ -5,7 +5,7 @@ import type { ToolCall, ToolContext, ToolExecutor, ToolResult } from "./executor
 import { beginBooking, completeBooking, normalizePhone, type BookingInput, type BookingOutcome } from "../domain/booking.js";
 import { beginReschedule, completeReschedule, type RescheduleInput } from "../domain/reschedule.js";
 import { getAvailability } from "../domain/slots.js";
-import { detectClockTime, detectTimeOfDay, nextOpenDate, resolveDateHint, type ClockTime } from "../domain/dates.js";
+import { detectClockTime, detectClockTimes, detectOrdinal, detectTimeOfDay, nextOpenDate, resolveDateHint, type ClockTime } from "../domain/dates.js";
 import { addDays, clinicParts, formatClinicDate, formatClinicDateTime, zonedTimeToUtc } from "../domain/time.js";
 import type { SmsSender } from "../providers/telephony/types.js";
 
@@ -47,6 +47,12 @@ export class ToolRegistry implements ToolExecutor {
     string,
     { slots: Array<{ startsAt: string; label: string }>; dateKey: string | null; time: ClockTime | null }
   >();
+  /**
+   * The exact time each confirmation token was read back for. When the caller
+   * says "yes", that is the time they agreed to, even if the model's second
+   * call carries a garbled timestamp (seen: a UTC "Z" time on the confirm).
+   */
+  private readbackTimes = new Map<string, string>();
 
   constructor(
     private readonly db: Database,
@@ -137,6 +143,15 @@ export class ToolRegistry implements ToolExecutor {
     if (modelStartsAt && mem.slots.some((slot) => sameInstant(slot.startsAt, modelStartsAt))) {
       return modelStartsAt;
     }
+    // A timestamp without an offset is the clinic's wall-clock time, not UTC or the server's zone.
+    const wall = modelStartsAt?.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?$/);
+    if (wall) {
+      const match = mem.slots.find((slot) => {
+        const parts = clinicParts(new Date(slot.startsAt), this.config.clinicTz);
+        return parts.dateKey === wall[1] && parts.hour === Number(wall[2]) && parts.minute === Number(wall[3]);
+      });
+      if (match) return match.startsAt;
+    }
 
     const dateKey = resolveDateHint(when ?? spoken, this.config.clinicTz)?.from ?? mem.dateKey;
     const time = detectClockTime(spoken) ?? detectClockTime(when) ?? mem.time;
@@ -148,9 +163,35 @@ export class ToolRegistry implements ToolExecutor {
       if (match) return match.startsAt;
     }
 
+    // "The first one" / "the last one": count through the times Riley actually listed.
+    const ordinal = detectOrdinal(spoken) ?? detectOrdinal(when);
+    if (ordinal !== null) {
+      const offered = this.offeredInOrder(mem.slots, ctx.guardrails.lastAssistantText, mem.dateKey);
+      const pick = ordinal === "last" ? offered.at(-1) : offered[ordinal];
+      if (pick) return pick.startsAt;
+    }
+
     // If only one slot was ever offered, "yes" can only mean that slot.
     if (mem.slots.length === 1) return mem.slots[0]?.startsAt;
     return modelStartsAt;
+  }
+
+  /** The remembered slots in the order Riley read them out; the first three if she named none. */
+  private offeredInOrder(
+    slots: Array<{ startsAt: string; label: string }>,
+    said: string,
+    dateKey: string | null,
+  ): Array<{ startsAt: string; label: string }> {
+    const tz = this.config.clinicTz;
+    const picked: Array<{ startsAt: string; label: string }> = [];
+    for (const time of detectClockTimes(said)) {
+      const slot = slots.find((s) => {
+        const p = clinicParts(new Date(s.startsAt), tz);
+        return p.hour === time.hour && p.minute === time.minute && (!dateKey || p.dateKey === dateKey) && !picked.includes(s);
+      });
+      if (slot) picked.push(slot);
+    }
+    return picked.length ? picked : slots.slice(0, 3);
   }
 
   private async checkAvailability(args: unknown, ctx: ToolContext): Promise<ToolResult> {
@@ -237,7 +278,10 @@ export class ToolRegistry implements ToolExecutor {
   private async book(call: ToolCall, ctx: ToolContext): Promise<ToolResult> {
     const patientName = str(call.args, "patientName");
     const phone = str(call.args, "phone");
-    const startsAt = this.resolveStartsAt(call.args, ctx);
+    const token = str(call.args, "confirmationToken");
+    let startsAt = this.resolveStartsAt(call.args, ctx);
+    const readback = token ? this.readbackTimes.get(token) : undefined;
+    if (readback && !(startsAt && this.isOffered(ctx.callId, startsAt))) startsAt = readback;
     const reason = str(call.args, "reason");
     if (!patientName || !phone || !startsAt || !reason) {
       return fail("invalid_arguments", "Need patientName, phone, startsAt (ISO 8601) and reason.");
@@ -249,7 +293,6 @@ export class ToolRegistry implements ToolExecutor {
       reason,
       providerId: str(call.args, "providerId"),
     };
-    const token = str(call.args, "confirmationToken");
     const outcome = token
       ? await completeBooking(this.db, this.config, input, {
           callId: ctx.callId,
@@ -258,7 +301,17 @@ export class ToolRegistry implements ToolExecutor {
           idempotencyKey: `${ctx.callId}:${ctx.toolCallId}`,
         })
       : await beginBooking(this.db, this.config, input, ctx.callId);
+    if (outcome.status === "needs_confirmation") {
+      if (this.readbackTimes.size > 200) this.readbackTimes.delete(this.readbackTimes.keys().next().value!);
+      this.readbackTimes.set(outcome.token, startsAt);
+    }
     return this.mapBooking(outcome);
+  }
+
+  /** True when `startsAt` is one of the real slots found earlier on this call. */
+  private isOffered(callId: string, startsAt: string): boolean {
+    const at = new Date(startsAt).getTime();
+    return this.callMemory.get(callId)?.slots.some((slot) => new Date(slot.startsAt).getTime() === at) ?? false;
   }
 
   private mapBooking(outcome: BookingOutcome): ToolResult {

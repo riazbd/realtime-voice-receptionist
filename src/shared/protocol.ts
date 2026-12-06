@@ -1,5 +1,5 @@
 /**
- * WebSocket protocol shared by the phone simulator, the server, and the dashboard.
+ * WebSocket protocol shared by the web app, the server, and the clinic view.
  * Kept explicit and runtime-validated: a malformed frame should never crash a call.
  */
 
@@ -56,6 +56,8 @@ export type ServerMessage =
       type: "tts_start";
       utteranceId: string;
       sentenceId: number;
+      /** The words in this stretch of audio, so a client can caption it as it plays. */
+      text: string;
       sampleRate: number;
       channels: 1;
       encoding: "s16le";
@@ -81,6 +83,8 @@ export type ServerMessage =
       args: unknown;
       ok: boolean;
       summary: string;
+      /** Plain-English description of what happened, for display. */
+      label: string;
       ms: number;
       at: string;
     }
@@ -259,6 +263,7 @@ export type DashboardEvent =
       ok: boolean;
       ms: number;
       summary: string;
+      label: string;
       at: string;
     }
   | {

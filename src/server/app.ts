@@ -246,7 +246,7 @@ export async function startServer(
       res.status(200).json({
         ok: true,
         mode: "simulated",
-        message: "Twilio credentials not set in .env; run outbound reminder in the browser simulator.",
+        message: "No call placed: set the Twilio credentials in .env to call a real phone.",
         greeting: buildOutboundGreeting(config.clinicName, patientName, appointmentLabel),
       });
       return;
@@ -386,13 +386,11 @@ export async function startServer(
   } else {
     app.get("/", (_req, res) => {
       res.type("text/html").send(
-        `<!doctype html><meta charset="utf-8"><title>Dental receptionist</title>
+        `<!doctype html><meta charset="utf-8"><title>Riley's server</title>
          <body style="font-family:system-ui;max-width:40rem;margin:4rem auto;line-height:1.6">
-         <h1>Backend is running</h1>
-         <p>The client is served by Vite in development.</p>
-         <p><a href="http://localhost:5173">Open the Clinic Command Center on :5173</a></p>
-         <p><a href="http://localhost:5173/dashboard.html">Open the full telemetry table on :5173</a></p>
-         <p><small>Production: run <code>npm run build</code>, then this server serves <code>dist/web</code> on port ${config.port}.</small></p>
+         <h1>Riley's server is running</h1>
+         <p>In development the page is served by Vite: <a href="http://localhost:5173">open localhost:5173</a> to call Riley.</p>
+         <p>To serve everything from this port, run <code>npm run build</code> and restart.</p>
          </body>`,
       );
     });

@@ -12,10 +12,16 @@ export class Guardrails {
   failures = 0;
   toolFailures = 0;
   lastUserText = "";
+  /** What Riley last said, so "the first one" can be matched to the times she listed. */
+  lastAssistantText = "";
   transferred = false;
 
   noteUser(text: string): void {
     this.lastUserText = text.trim();
+  }
+
+  noteAssistant(text: string): void {
+    if (text.trim()) this.lastAssistantText = text.trim();
   }
 
   noteFailure(): void {

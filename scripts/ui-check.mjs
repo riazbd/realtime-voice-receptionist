@@ -1,67 +1,124 @@
 /**
- * Headless Chrome check for the phase 1 UI. Not part of `npm test` because it
- * needs a real Chrome install and a running dev server.
+ * End-to-end check of the web app in real Chrome, against a running dev setup
+ * (`npm run dev`, database up). Not part of `npm test`: it needs Chrome, the
+ * server and live speech/LLM providers.
  *
- *   node scripts/ui-check.mjs
+ *   node scripts/ui-check.mjs              # checks + screenshots in docs/screenshots
+ *   node scripts/ui-check.mjs --reset      # first put the demo clinic back to its seed data
+ *   BASE_URL=http://localhost:8787 node scripts/ui-check.mjs
+ *
+ * 1. A typed call books a visit and the booking lands on the schedule.
+ * 2. A spoken call: Chrome's fake microphone plays a caller WAV (after a few
+ *    seconds of silence), and Riley must hear and answer it.
  */
 import { chromium } from "playwright";
+import { execSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
 import path from "node:path";
 
-const speechFile = path.resolve("tests/fixtures/ui-speech.wav");
+if (process.argv.includes("--reset")) execSync("npm run db:reset", { stdio: "ignore" });
+
 const base = process.env.BASE_URL ?? "http://localhost:5173";
+const shots = path.resolve("docs/screenshots");
+mkdirSync(shots, { recursive: true });
+const callerWav = path.resolve("tests/fixtures/ui-caller.wav");
 
-const browser = await chromium.launch({
-  channel: "chrome",
-  headless: true,
-  args: [
-    "--use-fake-ui-for-media-stream",
-    "--use-fake-device-for-media-stream",
-    `--use-file-for-fake-audio-capture=${speechFile}`,
-    "--no-sandbox",
-  ],
-});
+const failures = [];
+const check = (ok, message) => {
+  console.log(`${ok ? "  ok  " : "  FAIL"} ${message}`);
+  if (!ok) failures.push(message);
+};
 
-const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
-const errors = [];
-page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
-page.on("console", (message) => {
-  if (message.type() === "error") errors.push(`console: ${message.text()}`);
-});
+async function launch(extraArgs = []) {
+  return chromium.launch({
+    channel: "chrome",
+    headless: true,
+    args: ["--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required", ...extraArgs],
+  });
+}
 
-await page.goto(base, { waitUntil: "networkidle" });
-await page.click("#call-btn");
+function watchErrors(page) {
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => {
+    if (m.type() === "error" && !/favicon/.test(m.text())) errors.push(m.text());
+  });
+  return errors;
+}
 
-await page.waitForFunction(
-  () => document.querySelectorAll(".bubble.caller:not(.pending)").length > 0,
-  undefined,
-  { timeout: 45_000 },
-);
+async function riley(page, minLines, timeout = 45_000) {
+  await page.waitForFunction((n) => document.querySelectorAll(".line.riley:not(.thinking)").length >= n, minLines, { timeout });
+  // Let the line finish (the dock leaves "speaking" once the audio has played).
+  await page.waitForFunction(() => !document.querySelector('.dock[data-phase="speaking"], .dock[data-phase="thinking"]'), undefined, { timeout });
+}
 
-const transcript = await page.locator(".bubble.caller .text").last().innerText();
-const meta = await page.locator(".bubble.caller .info").last().innerText();
-const status = await page.locator("#status-text").innerText();
-await page.waitForFunction(
-  () => {
-    const bubbles = [...document.querySelectorAll(".bubble.assistant")];
-    const last = bubbles.at(-1);
-    return bubbles.length >= 2 && last?.dataset.done === "true" && (window.__callDebug?.scheduledMs() ?? 0) > 0;
-  },
-  undefined,
-  { timeout: 45_000 },
-);
-const scheduledMs = await page.evaluate(() => window.__callDebug?.scheduledMs() ?? 0);
-const reply = await page.locator(".bubble.assistant .text").last().innerText();
-await page.waitForTimeout(600);
-await page.screenshot({ path: "tests/fixtures/phase1-phone.png" });
+async function typed(page, text, expectRileyLines) {
+  await page.fill("#say", text);
+  await page.keyboard.press("Enter");
+  await riley(page, expectRileyLines);
+}
 
-const dashboard = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-await dashboard.goto(`${base}/dashboard.html`, { waitUntil: "networkidle" });
-await dashboard.waitForTimeout(700);
-const rows = await dashboard.locator("#rows tr").count();
-const detail = await dashboard.locator("#rows tr").first().innerText();
-await dashboard.screenshot({ path: "tests/fixtures/phase1-dashboard.png" });
+// 1. Typed booking call, desktop
+{
+  const browser = await launch(["--use-fake-device-for-media-stream"]);
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+  const errors = watchErrors(page);
+  await page.goto(base, { waitUntil: "networkidle" });
+  check(await page.getByRole("heading", { name: "Call the front desk." }).isVisible(), "idle page shows the call prompt");
+  await page.screenshot({ path: `${shots}/idle.png` });
 
-console.log(JSON.stringify({ transcript, meta, status, reply, scheduledMs, rows, detail, errors }, null, 2));
+  await page.getByRole("button", { name: "Call Riley" }).click();
+  await riley(page, 1);
+  check((await page.locator(".line.riley").first().innerText()).includes("Riley"), "Riley greets the caller");
 
-await browser.close();
-if (errors.length) process.exitCode = 1;
+  if (!(await page.locator("#say").count())) await page.getByRole("button", { name: "Type" }).click();
+  await typed(page, "Do you have anything Friday afternoon for a cleaning?", 2);
+  const activity = await page.locator(".activity").allInnerTexts();
+  check(activity.some((a) => /opening/i.test(a)), `schedule lookup shown in plain words (${activity.join(" | ")})`);
+
+  await typed(page, "The first one works. My name is Sam Carter and my number is 555 010 0142.", 3);
+  await typed(page, "Yes, that's right.", 4);
+  await page.waitForSelector(".appt[data-new]", { timeout: 15_000 }).catch(() => {});
+  check((await page.locator(".appt[data-new]").count()) > 0, "the new booking lands on the schedule");
+  const heard = await page.locator(".line.riley .meta").allInnerTexts();
+  check(heard.some((t) => /Answered in/.test(t)), `reply speed shown (${heard.at(-1) ?? "none"})`);
+  await page.screenshot({ path: `${shots}/call.png` });
+
+  await page.getByRole("button", { name: "How fast" }).click();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: `${shots}/speed.png` });
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "About this demo" }).click();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: `${shots}/about.png` });
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: "End call" }).click();
+  check(await page.getByRole("button", { name: "Call again" }).isVisible(), "ending the call offers to call again");
+  check(errors.length === 0, `no page errors (${errors.join(" | ")})`);
+  await browser.close();
+}
+
+// 2. Spoken call with a fake microphone, phone-sized screen
+{
+  const browser = await launch(["--use-fake-device-for-media-stream", `--use-file-for-fake-audio-capture=${callerWav}%noloop`]);
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
+  const errors = watchErrors(page);
+  await page.goto(base, { waitUntil: "networkidle" });
+  await page.screenshot({ path: `${shots}/mobile-idle.png` });
+  await page.getByRole("button", { name: "Call Riley" }).click();
+  await page.waitForSelector(".line.caller", { timeout: 40_000 }).catch(() => {});
+  // Read what she heard once she has answered: the line can arrive in pieces.
+  await riley(page, 2, 45_000).catch(() => {});
+  const said = (await page.locator(".line.caller p").allInnerTexts()).join(" ");
+  // Speech recognition may spell a word differently; the gist must be there.
+  check(/friday|afternoon|cleaning/i.test(said), `Riley heard the spoken question ("${said}")`);
+  check((await page.locator(".line.riley").count()) >= 2, "Riley answered out loud");
+  await page.screenshot({ path: `${shots}/mobile-call.png` });
+  await page.getByRole("button", { name: "End call" }).click();
+  check(errors.length === 0, `no page errors (${errors.join(" | ")})`);
+  await browser.close();
+}
+
+console.log(failures.length ? `\n${failures.length} check(s) failed` : "\nall checks passed");
+process.exit(failures.length ? 1 : 0);

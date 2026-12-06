@@ -81,7 +81,8 @@ export async function beginBooking(
     return {
       status: "error",
       error: "invalid_time",
-      message: "Use one of the startsAt values returned by check_availability.",
+      message:
+        "That was not one of the offered times. Use a startsAt value from check_availability. If unsure which time the caller chose, ask in plain words which of the times you offered they'd like. Never mention formats or systems.",
     };
   }
   if (!reason) {
