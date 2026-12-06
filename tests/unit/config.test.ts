@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadConfig, ttsAssetsPresent } from "../../src/server/config";
 
@@ -60,7 +63,13 @@ describe("loadConfig", () => {
   it("reports whether configured Piper/Deepgram TTS assets are ready", () => {
     const deepgram = loadConfig({ STT_PROVIDER: "mock", TTS_PROVIDER: "deepgram", DEEPGRAM_API_KEY: "dg_test" });
     expect(ttsAssetsPresent(deepgram)).toBe(true);
-    const piper = loadConfig({ STT_PROVIDER: "mock", TTS_PROVIDER: "piper", PIPER_VOICE_DIR: ".voices", PIPER_MODEL: "en_US-amy-medium" });
+    // Hermetic: model weights are gitignored, so don't rely on a local .voices folder.
+    const dir = mkdtempSync(path.join(tmpdir(), "voices-"));
+    writeFileSync(path.join(dir, "en_US-amy-medium.onnx"), "");
+    const piper = loadConfig({ STT_PROVIDER: "mock", TTS_PROVIDER: "piper", PIPER_VOICE_DIR: dir, PIPER_MODEL: "en_US-amy-medium" });
     expect(ttsAssetsPresent(piper)).toBe(true);
+    const missing = loadConfig({ STT_PROVIDER: "mock", TTS_PROVIDER: "piper", PIPER_VOICE_DIR: path.join(dir, "nope") });
+    expect(ttsAssetsPresent(missing)).toBe(false);
+    rmSync(dir, { recursive: true, force: true });
   });
 });
