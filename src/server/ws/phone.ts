@@ -516,6 +516,9 @@ export class PhoneSession {
     }
     if (this.guardrails.transferred) {
       setTimeout(() => this.endCall("transferred"), 4_000);
+    } else if (this.guardrails.ending) {
+      // The goodbye's audio is already on its way; the page plays it out before hanging up.
+      this.endCall("completed");
     } else {
       this.armSilence();
     }
@@ -604,14 +607,11 @@ export class PhoneSession {
     if (!this.ended) this.armSilence();
   }
 
-  /** Say a last line, give the caller time to hear it, then hang up. */
+  /** Say a last line, then hang up. The page plays out the audio it already has before closing. */
   private async sayGoodbye(line: string, reason: string): Promise<void> {
     if (this.ended || !this.callId) return;
     this.clearSilence();
     await this.safeSpeak(line);
-    // The audio is sent faster than it plays; wait roughly as long as it takes to say.
-    const hearMs = this.deps.timing ? 50 : Math.min(9_000, 800 + line.length * 65);
-    await new Promise((resolve) => setTimeout(resolve, hearMs));
     this.endCall(reason);
   }
 

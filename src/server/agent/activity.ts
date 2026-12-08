@@ -52,6 +52,8 @@ export function describeActivity(tool: string, args: unknown, result: ToolResult
       return `Left a message for the front desk${text(a.name) ? ` from ${text(a.name)}` : ""}`;
     case "transfer_to_human":
       return "Handing the call to the front desk";
+    case "end_call":
+      return "Said goodbye and hung up";
     case "send_sms":
       return text(d.delivery).startsWith("sent_") ? "Sent a text message" : "Wrote the text message (no SMS service is connected, so it was saved, not sent)";
     default:
@@ -66,6 +68,7 @@ const FAILED: Record<string, string> = {
   lookup_customer: "Could not look up the patient",
   take_message: "The message could not be saved",
   transfer_to_human: "The transfer did not go through",
+  end_call: "Could not end the call",
   send_sms: "The text message could not be sent",
 };
 

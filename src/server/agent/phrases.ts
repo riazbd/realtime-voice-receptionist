@@ -29,8 +29,13 @@ export const SILENCE_PROMPTS = [
   "I haven't heard anything, so I'll let you go. Feel free to call back anytime. Goodbye!",
 ] as const;
 
+/** Riley's sign-off when the caller is done and the model gave no goodbye of its own. */
+export function closingLine(clinicName: string): string {
+  return `Thanks for calling ${clinicName}. Have a great day!`;
+}
+
 /** Every TTS segment worth caching for this clinic. */
 export function cacheablePhrases(clinicName: string): string[] {
-  const lines = [inboundGreeting(clinicName), ...LOOKUP_FILLERS, ...SILENCE_PROMPTS];
+  const lines = [inboundGreeting(clinicName), closingLine(clinicName), ...LOOKUP_FILLERS, ...SILENCE_PROMPTS];
   return [...new Set(lines.flatMap(speechSegments))];
 }

@@ -413,7 +413,14 @@ export class CarrierMediaSession implements PhoneChannel {
         at: new Date().toISOString(),
       });
     }
-    if (this.guardrails.transferred && !this.transferStarted) await this.startTransfer();
+    if (this.guardrails.transferred && !this.transferStarted) {
+      await this.startTransfer();
+    } else if (this.guardrails.ending) {
+      // Let the goodbye finish playing on the caller's phone, then hang up.
+      this.clearSilence();
+      await this.waitForPlaybackDrain();
+      await this.hangup("completed");
+    }
   }
 
   // ---- Transfer ------------------------------------------------------------------

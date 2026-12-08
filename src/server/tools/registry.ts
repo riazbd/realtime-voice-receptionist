@@ -110,6 +110,9 @@ export class ToolRegistry implements ToolExecutor {
         return this.transfer(call.args, ctx);
       case "send_sms":
         return this.sendSms(call.args, ctx);
+      case "end_call":
+        ctx.guardrails.ending = true;
+        return ok({ ending: true, instruction: "Say one short, warm goodbye and nothing else." });
       default:
         return fail("unknown_tool", `No tool named ${call.name}.`);
     }

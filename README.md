@@ -7,7 +7,7 @@ There is no voice platform underneath. The pipeline, turn-taking, telephony brid
 **Try it live: <https://voice.riaznur.com>**, press Call Riley and talk.
 
 - **Starts speaking 0.6 s after the caller's turn ends** (P50, server-side, streaming Deepgram + Groq). That's 1.4 s from the caller's last word, counting the wait to be sure they've finished. [Measured, with raw data](docs/latency/README.md).
-- **217 automated tests**: unit tests, plus integration tests against real PostgreSQL and real WebSockets. `npm test`
+- **230 automated tests**: unit tests, plus integration tests against real PostgreSQL and real WebSockets. `npm test`
 - **End-to-end check in real Chrome**: a spoken call through a fake microphone, and a full typed booking. `node scripts/ui-check.mjs`
 
 ![A call in progress: live captions on the left, the clinic's schedule updating on the right](docs/screenshots/call.png)
@@ -34,14 +34,14 @@ Typing works too, and so do the suggested questions. A phone layout is included.
 |---|---|---|
 | Streaming voice pipeline | STT → LLM (streamed, tool calling) → sentence and clause chunker → TTS. A sentence plays while the next one is still being synthesized. | [conversation-agent.ts](src/server/agent/conversation-agent.ts) |
 | Barge-in | Caller speech cancels the LLM and TTS (`AbortController`) and flushes carrier audio (`clear`). History keeps **only what the caller actually heard**, worked out from playback marks. | [media-session.ts](src/server/providers/telephony/media-session.ts) |
-| Turn-taking and silence | Deepgram endpointing (`endpointing=300`), Silero VAD in the browser, an energy-VAD fallback. Silent callers are re-prompted twice, then politely hung up on. | same |
+| Turn-taking and silence | Deepgram endpointing (`endpointing=300`), Silero VAD in the browser, an energy-VAD fallback. Silent callers are re-prompted twice, then politely hung up on. When the caller is done ("that's all, bye"), Riley says goodbye and hangs up once it has played. | same |
 | Low-latency TTS | Deepgram Aura-2 over a **pooled, pre-warmed WebSocket** (Speak / Flush / Clear) with rate budgets, a warm spare socket and an HTTP fallback. First audio dropped from ~910 ms to ~350 ms. | [deepgram-ws.ts](src/server/providers/tts/deepgram-ws.ts) |
 | LLM failover | Groq gpt-oss-120b first. On a rate limit or an outage, the turn moves to Gemini 3.5 Flash-Lite before any word is spoken, and the failed provider cools down. Gemini thought signatures round-trip across providers. | [fallback.ts](src/server/providers/llm/fallback.ts) |
 | Twilio | Inbound and outbound calls, bidirectional Media Streams (μ-law 8 kHz ↔ PCM, written by hand), webhook signature checks, SMS | [twilio.ts](src/server/providers/telephony/twilio.ts) |
 | Telnyx | Call Control answer with bidirectional PCMU streaming, Ed25519 webhook signatures, transfer, SMS. Same call logic as Twilio. | [telnyx.ts](src/server/providers/telephony/telnyx.ts) |
 | Warm and cold transfer | Warm: caller on hold, staff hear a briefing and press 1. If nobody accepts, the caller returns to Riley to leave a message. | [warm-transfer.ts](src/server/providers/telephony/warm-transfer.ts) |
 | Voicemail detection | Async AMD on outbound calls. Greets a human immediately, stays quiet through a voicemail greeting, leaves a message after the beep, texts a follow-up. | [amd.ts](src/server/providers/telephony/amd.ts) |
-| Tool calling | `check_availability`, `book_appointment`, `reschedule`, `lookup_customer`, `take_message`, `transfer_to_human`, `send_sms`. 5 s timeouts, two-step confirmation tokens, idempotency keys. | [tools/](src/server/tools/) |
+| Tool calling | `check_availability`, `book_appointment`, `reschedule`, `lookup_customer`, `take_message`, `transfer_to_human`, `send_sms`, `end_call` (offered only when the caller sounds finished, and answered without a second LLM round). 5 s timeouts, two-step confirmation tokens, idempotency keys. | [tools/](src/server/tools/) |
 | Guardrails | Dates and "the first one" are resolved in code, never by the model. The server owns the booked slot. Replies are capped at 2 sentences and 1 question. Booking claims the model invents are dropped. | [domain/](src/server/domain/) |
 | Web app | React 19 + Vite 8. AudioWorklet mic capture with an anti-aliased 16 kHz resampler. Silero VAD (ONNX, lazy-loaded). Gapless streaming playback on one audio clock. Word-timed captions. | [src/client/](src/client/) |
 | Monitoring | Per-turn STT / LLM / TTS / total latency stored in `turn_metrics`. Plain-English activity events. Structured JSON logs with masked phone numbers. | [activity.ts](src/server/agent/activity.ts) |
@@ -119,7 +119,7 @@ The briefing stays in server memory. Callback URLs carry only a random room id, 
 - **The server owns the booked slot.** The model's `startsAt` is trusted only if it matches a slot the server offered. It once sent a 2024 date on a 2026 call. "The first one" or "the last one" is counted through the times Riley actually read out, in the order she said them. A timestamp with no offset is read as clinic time.
 - **"Yes" means the time that was read back.** Each confirmation token remembers the slot it was read back for. If the model's confirming call carries a garbled timestamp, the caller still gets the time they agreed to.
 - **Confirmation does not depend on the LLM.** After a read-back, a clear "yes" completes the booking in code, which also covers a rate-limited LLM. `book_appointment` is then withheld so a second "yes" cannot double-book. A partial unique index enforces the same thing in the database.
-- **"Heard" vs "sent".** Audio goes to the carrier faster than real time, so "sent" is not "heard". Carrier `mark` echoes drive barge-in truncation, the silence timer, and waiting for "connecting you now" to finish before a transfer. The web app plays the same role: one audio clock tells it which word is playing, for captions and for barge-in.
+- **"Heard" vs "sent".** Audio goes to the carrier faster than real time, so "sent" is not "heard". Carrier `mark` echoes drive barge-in truncation, the silence timer, and waiting for "connecting you now" or a goodbye to finish before a transfer or hang-up. The web app plays the same role: one audio clock tells it which word is playing, for captions and for barge-in.
 
 ## Run it
 
@@ -169,7 +169,7 @@ Create a Call Control application with webhook `{PUBLIC_BASE_URL}/telnyx/webhook
 ### Tests and benchmarks
 
 ```bash
-npm test                                   # 217 tests; integration tests need the Docker DB
+npm test                                   # 230 tests; integration tests need the Docker DB
 npm run build                              # typecheck + production bundle
 node scripts/ui-check.mjs --reset          # real Chrome: spoken + typed calls, screenshots (needs npm run dev)
 npm run bench -- --stream                  # real-time streamed caller audio, P50/P95 per stage

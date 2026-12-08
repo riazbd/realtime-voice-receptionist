@@ -101,6 +101,15 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   {
     type: "function",
     function: {
+      name: "end_call",
+      description:
+        "Hang up once the caller is done: they said goodbye, or said they need nothing else. Put a short goodbye in the same reply.",
+      parameters: { type: "object", properties: {}, required: [] },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "send_sms",
       description: "Send a confirmation text (mock in this prototype).",
       parameters: {
@@ -124,6 +133,11 @@ const TOOL_HINTS: Array<[RegExp, string]> = [
   [/\b(leave a message|take a message|call me back|voicemail|note for)\b/i, "take_message"],
   [/\b(text|sms|message me|send me)\b/i, "send_sms"],
   [/\b(look ?up|existing appointment|my appointment|on file)\b/i, "lookup_customer"],
+  // Offered only when the caller sounds finished, so Riley can't hang up mid-conversation.
+  [
+    /\b(bye|goodbye|that'?s (all|it|everything)|nothing else|all set|i'?m (good|done|set|fine)|have a (good|great|nice) (day|one|night|evening)|thanks?|thank you)\b|^\s*(no|nope|nah)[\s.!,]*$/i,
+    "end_call",
+  ],
 ];
 
 export function selectToolSchemas(transcript: string, booked = false): ToolSchema[] {

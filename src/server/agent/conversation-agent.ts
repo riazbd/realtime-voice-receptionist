@@ -11,7 +11,7 @@ import { selectToolSchemas } from "../tools/schemas.js";
 import type { ToolCall, ToolExecutor, ToolResult } from "../tools/executor.js";
 import { AsyncQueue } from "./async-queue.js";
 import { SentenceChunker, speechSegments, splitClauses } from "./sentences.js";
-import { FILLER_TOOLS, LOOKUP_FILLERS, pickFiller } from "./phrases.js";
+import { closingLine, FILLER_TOOLS, LOOKUP_FILLERS, pickFiller } from "./phrases.js";
 import type { ConversationHistory } from "./history.js";
 import type { Guardrails } from "../domain/guardrails.js";
 import { formatClinicTime } from "../domain/time.js";
@@ -427,6 +427,21 @@ export class ConversationAgent {
           });
         }
         toolRounds += 1;
+
+        // Hanging up needs no second round: speak the goodbye the model wrote
+        // alongside the call, or the cached sign-off, and finish the turn.
+        if (toolCalls.every((call) => call.name === "end_call")) {
+          const goodbye = roundSentences.filter((sentence) => sentence.trim());
+          if (goodbye.length) {
+            for (const sentence of goodbye) acceptFinal(sentence);
+          } else {
+            const line = closingLine(this.deps.config.clinicName);
+            this.deps.channel.send({ type: "assistant_delta", utteranceId, text: line });
+            for (const part of speechSegments(line)) queue.push(part);
+            spokenParts.push(line);
+          }
+          break;
+        }
       }
     } catch (error) {
       if (!signal.aborted) {

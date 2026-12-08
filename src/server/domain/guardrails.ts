@@ -15,6 +15,8 @@ export class Guardrails {
   /** What Riley last said, so "the first one" can be matched to the times she listed. */
   lastAssistantText = "";
   transferred = false;
+  /** The caller is done; hang up once Riley's goodbye has played. */
+  ending = false;
 
   noteUser(text: string): void {
     this.lastUserText = text.trim();

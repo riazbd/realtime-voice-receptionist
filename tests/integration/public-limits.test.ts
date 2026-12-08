@@ -125,3 +125,44 @@ describe("public demo limits", () => {
     expect(ended(call.messages)?.reason).toBe("time_limit");
   });
 });
+
+describe("ending a finished call", () => {
+  it("hangs up after Riley's goodbye when the model calls end_call", async () => {
+    const config = loadConfig({ ...process.env, STT_PROVIDER: "mock", LOG_LEVEL: "error", GROQ_API_KEY: "", CARRIER_STREAMS: "" });
+    let round = 0;
+    app = await startServer(config, {
+      port: 0,
+      stt: new MockStt({ text: "bye", delayMs: 0 }),
+      llm: {
+        name: "fake",
+        async *stream() {
+          round += 1;
+          if (round === 1) {
+            yield { type: "text" as const, text: "Thanks for calling, take care!" };
+            yield { type: "tool_call" as const, id: "c1", name: "end_call", args: {}, rawArguments: "{}" };
+          }
+          yield { type: "done" as const, finishReason: "stop" };
+        },
+      },
+      tts: new SilentTts({ msPerSentence: 20, chunksPerSentence: 1 }),
+      tools: {
+        execute: async (call, ctx) => {
+          if (call.name === "end_call") ctx.guardrails.ending = true;
+          return { ok: true, data: {} };
+        },
+      },
+      browserTiming: { silenceWaitsMs: [60_000] },
+    });
+
+    const call = open(app.port);
+    await call.opened;
+    call.socket.send(JSON.stringify({ type: "call_start" }));
+    await waitFor(() => call.messages.some((m) => m.type === "assistant_end"));
+    call.socket.send(JSON.stringify({ type: "simulate_utterance", text: "No, that's all. Bye!" }));
+    await call.closed;
+
+    const spoken = call.messages.filter((m) => m.type === "tts_start").map((m) => (m as { text: string }).text);
+    expect(spoken.join(" ")).toContain("Thanks for calling, take care!");
+    expect(ended(call.messages)?.reason).toBe("completed");
+  });
+});

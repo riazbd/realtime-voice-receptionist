@@ -45,6 +45,7 @@ export class CallEngine {
   private micAnalyserNode: AnalyserNode | null = null;
   private streaming = false;
   private ended = false;
+  private windingDown = false;
   /** Riley's reply in progress (between assistant_start and the end of its audio). */
   private activeUtterance: string | null = null;
   /** While Riley talks, mic audio is held back (kept in a short pre-roll instead). */
@@ -347,9 +348,13 @@ export class CallEngine {
         if (text) this.emit({ type: "notice", tone: message.code === "internal" ? "error" : "warn", message: text });
         break;
       }
-      case "call_ended":
-        this.finish(endReason(message.reason));
+      case "call_ended": {
+        // Riley's goodbye is usually still playing: let it finish, then hang up.
+        const left = this.player?.remainingMs() ?? 0;
+        if (left > 0) this.windDown(endReason(message.reason), left);
+        else this.finish(endReason(message.reason));
         break;
+      }
       default:
         break;
     }
@@ -369,6 +374,18 @@ export class CallEngine {
     this.holdMic = false;
     if (withPreroll && this.streaming && this.isOpen()) for (const frame of this.preroll) this.ws!.send(frame);
     this.preroll = [];
+  }
+
+  /** The server has hung up: stop listening, play out what is queued, then end. */
+  private windDown(reason: string, ms: number): void {
+    if (this.ended || this.windingDown) return;
+    this.windingDown = true;
+    this.holdMic = true;
+    if (this.resumeTimer !== null) window.clearTimeout(this.resumeTimer);
+    this.resumeTimer = null;
+    if (this.ws) this.ws.onclose = null;
+    this.releaseMic();
+    window.setTimeout(() => this.finish(reason), ms + 250);
   }
 
   private fail(message: string): void {
@@ -454,6 +471,8 @@ function endReason(reason: string): string {
     case "hangup":
     case "caller_hangup":
       return "Call ended.";
+    case "completed":
+      return "Riley said goodbye and ended the call.";
     case "busy":
       return "Riley is on other calls right now. Try again in a minute.";
     case "time_limit":

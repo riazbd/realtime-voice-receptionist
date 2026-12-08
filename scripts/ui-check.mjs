@@ -7,7 +7,7 @@
  *   node scripts/ui-check.mjs --reset      # first put the demo clinic back to its seed data
  *   BASE_URL=http://localhost:8787 node scripts/ui-check.mjs
  *
- * 1. A typed call books a visit and the booking lands on the schedule.
+ * 1. A typed call books a visit, the booking lands on the schedule, and saying goodbye ends the call.
  * 2. A spoken call: Chrome's fake microphone plays a caller WAV (after a few
  *    seconds of silence), and Riley must hear and answer it.
  */
@@ -93,7 +93,13 @@ async function typed(page, text, expectRileyLines) {
   await page.screenshot({ path: `${shots}/about.png` });
   await page.keyboard.press("Escape");
 
-  await page.getByRole("button", { name: "End call" }).click();
+  // Saying goodbye ends the call by itself, after Riley's goodbye has played.
+  await page.fill("#say", "No, that's all I needed. Thanks, bye!");
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "Call again" }).waitFor({ timeout: 30_000 }).catch(() => {});
+  const ending = (await page.locator(".notice-inline, .stage").allInnerTexts()).join(" ");
+  check(/said goodbye/i.test(ending), "saying goodbye ends the call on its own");
+  check((await page.locator(".line.riley").count()) >= 5, "Riley's goodbye is shown before the call ends");
   check(await page.getByRole("button", { name: "Call again" }).isVisible(), "ending the call offers to call again");
   check(errors.length === 0, `no page errors (${errors.join(" | ")})`);
   await browser.close();
