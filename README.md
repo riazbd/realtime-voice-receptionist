@@ -4,6 +4,8 @@ Riley answers the phone for a dental clinic (the fictional "Riverside Dental"). 
 
 There is no voice platform underneath. The pipeline, turn-taking, telephony bridge and tool layer are all written here in **Node.js + TypeScript**: streaming speech-to-text → LLM with tool calling → streaming text-to-speech. It runs over **Twilio** or **Telnyx** media streams, or in the browser through the web app below.
 
+**Try it live: <https://voice.riaznur.com>**, press Call Riley and talk.
+
 - **Starts speaking 0.6 s after the caller's turn ends** (P50, server-side, streaming Deepgram + Groq). That's 1.4 s from the caller's last word, counting the wait to be sure they've finished. [Measured, with raw data](docs/latency/README.md).
 - **217 automated tests**: unit tests, plus integration tests against real PostgreSQL and real WebSockets. `npm test`
 - **End-to-end check in real Chrome**: a spoken call through a fake microphone, and a full typed booking. `node scripts/ui-check.mjs`
@@ -12,7 +14,7 @@ There is no voice platform underneath. The pipeline, turn-taking, telephony brid
 
 ## Try it
 
-Open the web app, press **Call Riley** and talk. Riley greets you, and you can ask the things a patient would ask. While you talk:
+**Live demo: <https://voice.riaznur.com>** (use Chrome, Edge or Safari, allow the microphone). Open it, press **Call Riley** and talk. Or run it locally (below). Riley greets you, and you can ask the things a patient would ask. While you talk:
 
 - **Captions** light up word by word, in time with her voice. If you talk over her, she stops, and the words you never heard are struck through. The model remembers only what you heard.
 - **What she did** appears under each answer in plain words ("Found 4 openings Friday afternoon", "Booked Sam Carter for Friday at 12:00 PM").
