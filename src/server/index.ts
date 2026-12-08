@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { existsSync } from "node:fs";
 import { loadConfig } from "./config.js";
 import { startServer } from "./app.js";
 
@@ -16,7 +17,11 @@ async function main(): Promise<void> {
   console.log("");
   console.log("  Dental receptionist is running");
   console.log(`  Backend:          ${app.url}`);
-  console.log("  Call Riley:       http://localhost:5173   (npm run dev)");
+  console.log(
+    existsSync("dist/web/index.html")
+      ? `  Call Riley:       ${app.url}`
+      : "  Call Riley:       http://localhost:5173   (npm run dev)",
+  );
   console.log(`  STT:              ${app.stt.name} / ${app.stt.model}`);
   console.log("");
 

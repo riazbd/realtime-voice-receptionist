@@ -108,6 +108,7 @@ async function boot(timing?: CarrierTiming, replies = ["Sure. What day works bes
     TWILIO_AUTH_TOKEN: "",
     TELNYX_API_KEY: "",
     PUBLIC_BASE_URL: "",
+    CARRIER_STREAMS: "true",
   });
   const stt = new FakeStreamingStt();
   const llm = new ScriptedLlm(replies, 0);

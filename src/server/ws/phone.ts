@@ -14,7 +14,7 @@ import { BrowserWsChannel } from "../providers/telephony/browser-ws.js";
 import { ConversationAgent } from "../agent/conversation-agent.js";
 import { ConversationHistory } from "../agent/history.js";
 import { buildSystemPrompt } from "../agent/prompt.js";
-import { inboundGreeting } from "../agent/phrases.js";
+import { inboundGreeting, SILENCE_PROMPTS } from "../agent/phrases.js";
 import {
   decodeClientMessage,
   type ClientMessage,
@@ -29,7 +29,16 @@ const STT_TIMEOUT_MS = 25_000;
 const MIN_UTTERANCE_MS = 250;
 const MAX_UTTERANCE_MS = 60_000;
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
+/** Re-prompt a quiet caller twice, then say goodbye. A browser caller may be reading the screen, so the first wait is long. */
+const SILENCE_WAITS_MS = [25_000, 20_000, 20_000] as const;
+const TIME_LIMIT_LINE = "We've reached the time limit for a demo call. Thanks so much for calling, goodbye!";
 const CLINIC_MUTATING_TOOLS = new Set(["book_appointment", "reschedule", "take_message", "send_sms"]);
+
+/** Test hooks: shorter silence and call-length timers. */
+export interface BrowserCallTiming {
+  silenceWaitsMs?: readonly number[];
+  callLimitMs?: number;
+}
 
 interface PendingUtterance {
   turnId: string;
@@ -55,6 +64,7 @@ export class PhoneSession {
   private readonly history = new ConversationHistory();
   private readonly guardrails = new Guardrails();
   private silenceTimer: NodeJS.Timeout | null = null;
+  private callTimer: NodeJS.Timeout | null = null;
   private silenceStage = 0;
   private agent: ConversationAgent | null = null;
   private turnIndex = 0;
@@ -70,6 +80,7 @@ export class PhoneSession {
       hub: DashboardHub;
       tools?: ToolExecutor;
       db?: Database | null;
+      timing?: BrowserCallTiming;
     },
   ) {
     this.channel = new BrowserWsChannel(socket, deps.logger);
@@ -221,6 +232,12 @@ export class PhoneSession {
       await agent?.speakCanned(greeting);
       this.armSilence();
     });
+
+    const limitMs = this.deps.timing?.callLimitMs ?? this.deps.config.maxCallSeconds * 1000;
+    if (limitMs > 0) {
+      // Queued behind any reply in progress, so Riley finishes her sentence first.
+      this.callTimer = setTimeout(() => this.enqueue(() => this.sayGoodbye(TIME_LIMIT_LINE, "time_limit")), limitMs);
+    }
   }
 
   private startAudioStream(message: Extract<ClientMessage, { type: "audio_stream_start" }>): void {
@@ -548,15 +565,25 @@ export class PhoneSession {
     }
   }
 
-  private armSilence(ms = 25_000): void {
+  private armSilence(): void {
+    if (this.ended) return;
     this.clearSilenceTimer();
-    this.silenceTimer = setTimeout(() => void this.onSilence(), ms);
+    const waits = this.deps.timing?.silenceWaitsMs ?? SILENCE_WAITS_MS;
+    const wait = waits[Math.min(this.silenceStage, waits.length - 1)]!;
+    this.silenceTimer = setTimeout(() => this.enqueue(() => this.onSilence()), wait);
   }
 
   private clearSilenceTimer(): void {
     if (this.silenceTimer) {
       clearTimeout(this.silenceTimer);
       this.silenceTimer = null;
+    }
+  }
+
+  private clearCallTimer(): void {
+    if (this.callTimer) {
+      clearTimeout(this.callTimer);
+      this.callTimer = null;
     }
   }
 
@@ -567,18 +594,25 @@ export class PhoneSession {
 
   private async onSilence(): Promise<void> {
     if (this.ended || !this.callId) return;
+    const stage = this.silenceStage;
     this.silenceStage += 1;
+    if (stage >= SILENCE_PROMPTS.length - 1) {
+      await this.sayGoodbye(SILENCE_PROMPTS[SILENCE_PROMPTS.length - 1]!, "silence_timeout");
+      return;
+    }
+    await this.safeSpeak(SILENCE_PROMPTS[stage]!);
+    if (!this.ended) this.armSilence();
+  }
 
-    const messages = [
-      "I'm still here — take your time.",
-      "Still with you. Just let me know when you're ready.",
-      "I'm here whenever you're ready to continue.",
-    ];
-    const index = Math.min(this.silenceStage - 1, messages.length - 1);
-    const message = messages[index] ?? messages[messages.length - 1]!;
-
-    await this.safeSpeak(message);
-    if (!this.ended) this.armSilence(30_000);
+  /** Say a last line, give the caller time to hear it, then hang up. */
+  private async sayGoodbye(line: string, reason: string): Promise<void> {
+    if (this.ended || !this.callId) return;
+    this.clearSilence();
+    await this.safeSpeak(line);
+    // The audio is sent faster than it plays; wait roughly as long as it takes to say.
+    const hearMs = this.deps.timing ? 50 : Math.min(9_000, 800 + line.length * 65);
+    await new Promise((resolve) => setTimeout(resolve, hearMs));
+    this.endCall(reason);
   }
 
   private endCall(reason: string): void {
@@ -589,6 +623,7 @@ export class PhoneSession {
     this.sttAbort?.abort();
     this.agent?.stop();
     this.clearSilence();
+    this.clearCallTimer();
     this.recordCallEnd(callId, reason);
     this.deps.logger.info("call ended", { callId, reason });
     this.send({ type: "call_ended", callId, reason });
@@ -608,6 +643,7 @@ export class PhoneSession {
     this.sttAbort?.abort();
     this.agent?.stop();
     this.clearSilence();
+    this.clearCallTimer();
     if (this.callId) {
       this.recordCallEnd(this.callId, reason);
       this.deps.logger.info("call disconnected", { callId: this.callId, reason });

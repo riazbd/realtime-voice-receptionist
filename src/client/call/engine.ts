@@ -109,7 +109,7 @@ export class CallEngine {
       }
     };
     ws.onclose = () => {
-      if (this.ws === ws && !this.ended) this.finish("The call dropped. Check that the server is still running.");
+      if (this.ws === ws && !this.ended) this.finish("The call dropped. Call again to pick up where you left off.");
     };
 
     const opened = await new Promise<boolean>((resolve) => {
@@ -124,7 +124,7 @@ export class CallEngine {
       });
     });
     if (!opened) {
-      this.fail("Riley's line is not answering. Start the server with npm run dev, then try again.");
+      this.fail("Riley's line isn't answering right now. Try again in a minute.");
       return;
     }
 
@@ -454,6 +454,10 @@ function endReason(reason: string): string {
     case "hangup":
     case "caller_hangup":
       return "Call ended.";
+    case "busy":
+      return "Riley is on other calls right now. Try again in a minute.";
+    case "time_limit":
+      return "This demo call reached its time limit. Call again anytime.";
     default:
       return "Riley ended the call.";
   }

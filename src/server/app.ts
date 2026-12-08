@@ -1,7 +1,6 @@
 import { createServer, type Server } from "node:http";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import express, { type Request, type Response } from "express";
 import { WebSocketServer } from "ws";
 import { z } from "zod";
@@ -39,7 +38,8 @@ import type { ToolExecutor } from "./tools/executor.js";
 import { createDatabase, type Database } from "./db/pool.js";
 import { ToolRegistry } from "./tools/registry.js";
 import { DashboardHub } from "./ws/dashboard.js";
-import { PhoneSession } from "./ws/phone.js";
+import { PhoneSession, type BrowserCallTiming } from "./ws/phone.js";
+import type { ServerMessage } from "../shared/protocol.js";
 
 export interface RunningServer {
   server: Server;
@@ -69,6 +69,7 @@ export async function startServer(
     port?: number;
     /** Test hook: shorter silence / outbound-greeting timers on phone calls. */
     carrierTiming?: CarrierTiming;
+    browserTiming?: BrowserCallTiming;
   } = {},
 ): Promise<RunningServer> {
   const logger = createLogger(config.logLevel);
@@ -403,7 +404,7 @@ export async function startServer(
   const telnyxWss = new WebSocketServer({ noServer: true });
 
   phoneWss.on("connection", (socket, request) => {
-    new PhoneSession(socket, { config, logger, stt, llm, tts, hub, tools, db });
+    new PhoneSession(socket, { config, logger, stt, llm, tts, hub, tools, db, timing: overrides.browserTiming });
     logger.debug("phone client connected", { remote: request.socket.remoteAddress });
   });
 
@@ -445,9 +446,21 @@ export async function startServer(
   httpServer.on("upgrade", (request, socket, head) => {
     const pathname = safePathname(request.url);
     if (pathname === "/ws/phone") {
-      phoneWss.handleUpgrade(request, socket, head, (ws) => phoneWss.emit("connection", ws, request));
+      phoneWss.handleUpgrade(request, socket, head, (ws) => {
+        // `clients` already counts this socket. Over the cap, tell the caller the line is busy
+        // in words the page can show, rather than refusing the upgrade with a bare error.
+        if (phoneWss.clients.size > config.maxWebCalls) {
+          logger.warn("browser call refused: line busy", { active: phoneWss.clients.size - 1 });
+          ws.send(JSON.stringify({ type: "call_ended", callId: "", reason: "busy" } satisfies ServerMessage));
+          ws.close(1013, "busy");
+          return;
+        }
+        phoneWss.emit("connection", ws, request);
+      });
     } else if (pathname === "/ws/dashboard") {
       dashboardWss.handleUpgrade(request, socket, head, (ws) => dashboardWss.emit("connection", ws, request));
+    } else if (!config.carrierStreams && (pathname === "/ws/twilio" || pathname === "/ws/telnyx")) {
+      socket.destroy();
     } else if (pathname === "/ws/twilio") {
       twilioWss.handleUpgrade(request, socket, head, (ws) => twilioWss.emit("connection", ws, request));
     } else if (pathname === "/ws/telnyx") {
@@ -532,8 +545,6 @@ function safePathname(rawUrl: string | undefined): string {
 export function configFromEnv(): AppConfig {
   return loadConfig();
 }
-
-export const serverRoot = path.dirname(fileURLToPath(import.meta.url));
 
 function llmModelFor(config: AppConfig, provider: AppConfig["llmProvider"]): string {
   if (provider === "gemini") return config.geminiModel;

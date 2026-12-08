@@ -1,0 +1,16 @@
+node_modules
+dist
+coverage
+models
+tts
+.voices
+.venv
+application
+docs
+tests
+.git
+.github
+.env
+.env.*
+*.log
+*.onnx

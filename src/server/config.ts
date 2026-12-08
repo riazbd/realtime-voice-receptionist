@@ -56,6 +56,12 @@ export interface AppConfig {
   telnyxPublicKey: string;
   telnyxPhoneNumber: string;
   telnyxTransferNumber: string;
+  /** Browser calls allowed at once; the next caller hears that the line is busy. */
+  maxWebCalls: number;
+  /** A browser call is wrapped up politely after this long, so a forgotten tab can't run up the bill. */
+  maxCallSeconds: number;
+  /** Accept Twilio/Telnyx media streams. Off unless a carrier is configured, so a public demo can't be driven through them. */
+  carrierStreams: boolean;
 }
 
 const LOG_LEVELS: LogLevel[] = ["debug", "info", "warn", "error"];
@@ -157,6 +163,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     piperPort,
     piperUrl: (env.PIPER_URL?.trim() || `http://127.0.0.1:${piperPort}`).replace(/\/$/, ""),
     llmMaxTokens: intValue(env.LLM_MAX_TOKENS, 160, "LLM_MAX_TOKENS", 40, 1024),
+    maxWebCalls: intValue(env.MAX_WEB_CALLS, 4, "MAX_WEB_CALLS", 1, 200),
+    maxCallSeconds: intValue(env.MAX_CALL_SECONDS, 600, "MAX_CALL_SECONDS", 30, 86_400),
+    carrierStreams: env.CARRIER_STREAMS?.trim()
+      ? env.CARRIER_STREAMS.trim().toLowerCase() === "true"
+      : Boolean((env.TWILIO_ACCOUNT_SID?.trim() && env.TWILIO_AUTH_TOKEN?.trim()) || env.TELNYX_API_KEY?.trim()),
     llmReasoningEffort,
     databaseUrl:
       env.DATABASE_URL?.trim() ||

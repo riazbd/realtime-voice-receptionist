@@ -1,0 +1,52 @@
+# Riley behind an existing reverse proxy (Caddy, Traefik, nginx) on a shared Docker network.
+#
+#   cp .env.example .env            # add your API keys
+#   echo POSTGRES_PASSWORD=$(openssl rand -hex 16) >> .env
+#   docker compose -f compose.prod.yml up -d --build
+#
+# The proxy reaches the app at riley-web:8787 and must pass WebSocket upgrades through.
+# PROXY_NETWORK names that proxy's network (created beforehand, e.g. `docker network create proxy`).
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: reception
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: reception
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U reception -d reception"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [internal]
+    logging: &logging
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  web:
+    build: .
+    image: riley-web
+    container_name: riley-web
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: "8787"
+      DATABASE_URL: postgres://reception:${POSTGRES_PASSWORD}@db:5432/reception
+    depends_on:
+      db: { condition: service_healthy }
+    networks: [internal, proxy]
+    logging: *logging
+
+volumes:
+  pgdata:
+
+networks:
+  internal:
+  proxy:
+    external: true
+    name: ${PROXY_NETWORK:-proxy}

@@ -5,7 +5,7 @@ Riley answers the phone for a dental clinic (the fictional "Riverside Dental"). 
 There is no voice platform underneath. The pipeline, turn-taking, telephony bridge and tool layer are all written here in **Node.js + TypeScript**: streaming speech-to-text → LLM with tool calling → streaming text-to-speech. It runs over **Twilio** or **Telnyx** media streams, or in the browser through the web app below.
 
 - **Starts speaking 0.6 s after the caller's turn ends** (P50, server-side, streaming Deepgram + Groq). That's 1.4 s from the caller's last word, counting the wait to be sure they've finished. [Measured, with raw data](docs/latency/README.md).
-- **213 automated tests**: unit tests, plus integration tests against real PostgreSQL and real WebSockets. `npm test`
+- **217 automated tests**: unit tests, plus integration tests against real PostgreSQL and real WebSockets. `npm test`
 - **End-to-end check in real Chrome**: a spoken call through a fake microphone, and a full typed booking. `node scripts/ui-check.mjs`
 
 ![A call in progress: live captions on the left, the clinic's schedule updating on the right](docs/screenshots/call.png)
@@ -134,7 +134,19 @@ Open <http://localhost:5173> and press **Call Riley**.
 
 - With no Deepgram key, Riley uses Groq Whisper and the local Piper voice. Run `npm run setup:tts` once to install it.
 - `npm run db:reset` puts the demo clinic back to its starting schedule.
-- `npm run build && npm start` serves the production build from the server alone, on <http://localhost:8787>.
+- `npm run build && npm start` serves the production build from the server alone, on <http://localhost:8787>. The server is bundled with esbuild, so production runs plain `node`.
+
+### Deploy
+
+`Dockerfile` builds one image with the web app and the bundled server. `compose.prod.yml` runs it with its own PostgreSQL behind an existing reverse proxy, which must pass WebSocket upgrades through. HTTPS is required because browsers only allow the microphone on secure pages.
+
+```bash
+echo POSTGRES_PASSWORD=$(openssl rand -hex 16) >> .env
+PROXY_NETWORK=proxy docker compose -f compose.prod.yml up -d --build
+docker exec riley-web node dist/server/db/reset.js     # e.g. nightly from cron, to restore the demo clinic
+```
+
+A public demo spends API credit on every call, so browser calls are capped: `MAX_WEB_CALLS` at once (default 4; the next caller is told the line is busy), `MAX_CALL_SECONDS` per call (default 600; Riley says goodbye), and a silent caller is re-prompted twice and then let go. The Twilio and Telnyx media sockets stay closed unless a carrier is configured.
 
 ### Real phone calls (Twilio)
 
@@ -155,7 +167,7 @@ Create a Call Control application with webhook `{PUBLIC_BASE_URL}/telnyx/webhook
 ### Tests and benchmarks
 
 ```bash
-npm test                                   # 213 tests; integration tests need the Docker DB
+npm test                                   # 217 tests; integration tests need the Docker DB
 npm run build                              # typecheck + production bundle
 node scripts/ui-check.mjs --reset          # real Chrome: spoken + typed calls, screenshots (needs npm run dev)
 npm run bench -- --stream                  # real-time streamed caller audio, P50/P95 per stage
@@ -170,10 +182,11 @@ On Windows, run tests from a path with an uppercase drive letter (`C:\...`). Vit
 - Only fixed phrases are cached as audio. Generated replies, which may contain patient details, never are.
 - Double-booking is prevented by a database constraint, not by prompt wording.
 - The activity shown in the web app never includes phone numbers.
+- Spend is bounded: a cap on simultaneous browser calls, a maximum call length, a hang-up after long silence, and no carrier sockets unless a carrier is configured.
 
 ## Limitations and next steps
 
 - **Telnyx** has inbound calls, cold transfer and SMS. Warm transfer and outbound/AMD are Twilio-only so far. The carrier-neutral session makes both an adapter-level change.
 - **No WebRTC or SIP endpoint.** Phone audio arrives through carrier media streams over WebSocket, and the web app sends PCM frames over WebSocket.
-- **Not production-hardened.** The clinic and REST endpoints have no authentication, and media-stream WebSocket upgrades are not signature-checked. No load testing has been done.
+- **Not production-hardened.** The clinic and REST endpoints have no authentication (fine for a demo clinic that resets nightly, not for real patient data), and media-stream WebSocket upgrades are not signature-checked. No load testing has been done.
 - **Latency.** Lookup answers still take two LLM rounds (about 1.5 s to the answer). The next wins are template answers for availability, which skip round 2, and speculative TTS on round 1. They are ranked in [docs/latency](docs/latency/README.md#remaining-budget-largest-first).
